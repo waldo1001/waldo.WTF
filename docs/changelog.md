@@ -13,6 +13,8 @@ skill.
 
 ## 2026-11-11
 
+- **Dependency security update**: `@azure/msal-node` 5.6 -> 7.2.1 (GHSA-xcx6-jx8p-x3h5, high; auth-code flow, not used here); lockfile `zod` >= 4.6.6 and `body-parser` >= 2.4.0 (high), `qs`/`fast-uri` (moderate); dev `vitest` 4.1.12. Existing token cache verified compatible before deploy (all refresh tokens refresh under msal 7), so no re-login. Plan: [deps-audit-nov2026.md](plans/done/deps-audit-nov2026.md).
+- New `src/__meta__/dependency-floors.test.ts` fails the suite if any patched package resolves below its fixed version in `package-lock.json`.
 - **Fixed: calendar sync stopped at enable + 60 days** (meetings after ~2026-10-17 were never synced). The calendarView delta window is now re-opened weekly after draining the old cursor; existing accounts backfill on the first tick after deploy. Plan: [calendar-window-refresh.md](plans/done/calendar-window-refresh.md).
 - Schema v20 -> v21: nullable `sync_state.window_start_at` (additive, applied automatically on start).
 
