@@ -11,6 +11,11 @@ skill.
 
 ---
 
+## 2026-11-11
+
+- **Fixed: calendar sync stopped at enable + 60 days** (meetings after ~2026-10-17 were never synced). The calendarView delta window is now re-opened weekly after draining the old cursor; existing accounts backfill on the first tick after deploy. Plan: [calendar-window-refresh.md](plans/done/calendar-window-refresh.md).
+- Schema v20 -> v21: nullable `sync_state.window_start_at` (additive, applied automatically on start).
+
 ## 2026-10-23
 
 - **Node 22.22.3 → 22.23.4 on the Mac mini** (security, runtime). Fixes the 21 Oct 2026 Node CVEs; reachable here were the Brotli decoder bug (undici `fetch` auto-decompresses `br` from Graph/Yammer) and the TLS hostname-verification bypass (all outbound HTTPS). `dns.resolve` is unused. Same ABI 127, no `better-sqlite3` rebuild.

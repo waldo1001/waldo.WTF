@@ -24,7 +24,7 @@ describe("schema / applyMigrations", () => {
     expect(userVersion(db)).toBe(0);
     applyMigrations(db);
     expect(userVersion(db)).toBe(CURRENT_SCHEMA_VERSION);
-    expect(CURRENT_SCHEMA_VERSION).toBe(20);
+    expect(CURRENT_SCHEMA_VERSION).toBe(21);
   });
 
   it("creates all four tables and expected indices", () => {
@@ -1080,7 +1080,7 @@ describe("schema / teams_channel_subscriptions tenant_id (migration 15)", () => 
     applyMigrations(db);
 
     expect(userVersion(db)).toBe(CURRENT_SCHEMA_VERSION);
-    expect(CURRENT_SCHEMA_VERSION).toBe(20);
+    expect(CURRENT_SCHEMA_VERSION).toBe(21);
     expect(hasColumn(db, "teams_channel_subscriptions", "tenant_id")).toBe(
       true,
     );
@@ -1602,3 +1602,56 @@ describe("schema / OAuth token hashing + grant lifetime (migration 20)", () => {
   });
 });
 
+
+describe("schema / calendar window baseline (migration 21)", () => {
+  const syncStateColumns = (db: Database.Database) =>
+    db.prepare("PRAGMA table_info(sync_state)").all() as {
+      name: string;
+      notnull: number;
+    }[];
+
+  it("v20 -> v21 adds a nullable sync_state.window_start_at and keeps existing cursors", () => {
+    const db = new Database(":memory:");
+    applyMigrations(db);
+    db.exec("PRAGMA user_version = 20");
+    // Rebuild sync_state in its pre-v21 shape (not ALTER TABLE DROP COLUMN:
+    // see the v20 block above for why that is avoided under Stryker).
+    db.exec(`
+      DROP TABLE sync_state;
+      CREATE TABLE sync_state (
+        account TEXT NOT NULL,
+        source TEXT NOT NULL,
+        folder TEXT NOT NULL DEFAULT '',
+        delta_token TEXT,
+        last_sync_at INTEGER,
+        PRIMARY KEY (account, source, folder)
+      );
+      INSERT INTO sync_state (account, source, folder, delta_token, last_sync_at)
+        VALUES ('a@example.test', 'calendar', 'default', 'cursor-1', 1);
+    `);
+
+    applyMigrations(db);
+
+    expect(userVersion(db)).toBe(CURRENT_SCHEMA_VERSION);
+    const col = syncStateColumns(db).find((c) => c.name === "window_start_at");
+    expect(col?.notnull).toBe(0);
+    const row = db.prepare("SELECT delta_token, window_start_at FROM sync_state").get() as {
+      delta_token: string;
+      window_start_at: number | null;
+    };
+    expect(row).toEqual({ delta_token: "cursor-1", window_start_at: null });
+  });
+
+  it("re-applying v21 on an already-migrated db is a no-op", () => {
+    const db = new Database(":memory:");
+    applyMigrations(db);
+    db.exec("PRAGMA user_version = 20");
+
+    applyMigrations(db);
+
+    expect(userVersion(db)).toBe(CURRENT_SCHEMA_VERSION);
+    expect(
+      syncStateColumns(db).filter((c) => c.name === "window_start_at"),
+    ).toHaveLength(1);
+  });
+});

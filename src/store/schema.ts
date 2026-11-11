@@ -1,7 +1,7 @@
 import type { Database } from "better-sqlite3";
 import { hashToken } from "../auth/oauth/token-hash.js";
 
-export const CURRENT_SCHEMA_VERSION = 20;
+export const CURRENT_SCHEMA_VERSION = 21;
 
 const MIGRATION_1 = `
 CREATE TABLE IF NOT EXISTS messages (
@@ -481,6 +481,23 @@ function migrateV20(db: Database): void {
   }
 }
 
+// v21: sync_state.window_start_at records when a windowed delta cursor
+// (calendarView/delta) was opened. A calendarView delta token is bound to
+// the [start, end] window it was created with, so syncCalendarEvents uses
+// this to re-open a fresh window periodically; without it the forward
+// horizon froze at enable + 60 days. Nullable: every other source leaves
+// it NULL, and a NULL on a calendar row means "refresh due". Guarded by a
+// column check because rewind-and-reapply tests re-run later migrations.
+function migrateV21(db: Database): void {
+  const columns = db.prepare("PRAGMA table_info(sync_state)").all() as {
+    name: string;
+  }[];
+  // Empty = table absent (partial test fixtures that start above v1).
+  if (columns.length === 0) return;
+  if (columns.some((c) => c.name === "window_start_at")) return;
+  db.exec("ALTER TABLE sync_state ADD COLUMN window_start_at INTEGER");
+}
+
 export function applyMigrations(db: Database): void {
   const current = (
     db.prepare("PRAGMA user_version").get() as { user_version: number }
@@ -548,6 +565,9 @@ export function applyMigrations(db: Database): void {
     }
     if (current < 20) {
       migrateV20(db);
+    }
+    if (current < 21) {
+      migrateV21(db);
     }
     db.exec(`PRAGMA user_version = ${CURRENT_SCHEMA_VERSION}`);
   });

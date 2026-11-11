@@ -510,7 +510,10 @@ npm run dev -- --calendar-disable your@email.com
 Once enabled, the next sync tick walks `/me/calendarView/delta` over a
 rolling `[now − 365 days, now + 60 days]` window on first sync (so
 "when did we meet about X" works for the past year), then resumes from
-the stored delta cursor on every later tick.
+the stored delta cursor on every later tick. Once a week the tick
+re-opens the window from the current date (after first draining the old
+cursor), so meetings up to at least ~53 days ahead are always synced.
+`--calendar-resync` is not needed for that.
 
 ```sh
 # Operator-side inspection: print the next 7 days across every

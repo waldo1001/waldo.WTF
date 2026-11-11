@@ -41,6 +41,9 @@ export interface SyncStateEntry {
   readonly folder?: string;
   readonly deltaToken?: string;
   readonly lastSyncAt?: Date;
+  // When the window behind a windowed delta cursor was opened
+  // (calendarView/delta only). Absent for every other source.
+  readonly windowStartAt?: Date;
 }
 
 export type SyncLogStatus = "ok" | "error";

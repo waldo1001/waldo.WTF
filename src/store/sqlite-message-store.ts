@@ -74,6 +74,7 @@ interface SyncStateRow {
   folder: string;
   delta_token: string | null;
   last_sync_at: number | null;
+  window_start_at: number | null;
 }
 
 interface AccountRow {
@@ -147,7 +148,7 @@ export class SqliteMessageStore implements MessageStore {
   private readonly deleteStmt: Statement<[string]>;
   private readonly getSyncStmt: Statement<[string, string, string]>;
   private readonly setSyncStmt: Statement<
-    [string, string, string, string | null, number | null]
+    [string, string, string, string | null, number | null, number | null]
   >;
   private readonly appendSyncLogStmt: Statement<
     [number, string, string, string, number | null, string | null]
@@ -207,14 +208,15 @@ export class SqliteMessageStore implements MessageStore {
     `);
     this.deleteStmt = db.prepare("DELETE FROM messages WHERE id = ?");
     this.getSyncStmt = db.prepare(
-      "SELECT account, source, folder, delta_token, last_sync_at FROM sync_state WHERE account = ? AND source = ? AND folder = ?",
+      "SELECT account, source, folder, delta_token, last_sync_at, window_start_at FROM sync_state WHERE account = ? AND source = ? AND folder = ?",
     );
     this.setSyncStmt = db.prepare(`
-      INSERT INTO sync_state (account, source, folder, delta_token, last_sync_at)
-      VALUES (?, ?, ?, ?, ?)
+      INSERT INTO sync_state (account, source, folder, delta_token, last_sync_at, window_start_at)
+      VALUES (?, ?, ?, ?, ?, ?)
       ON CONFLICT(account, source, folder) DO UPDATE SET
         delta_token = excluded.delta_token,
-        last_sync_at = excluded.last_sync_at
+        last_sync_at = excluded.last_sync_at,
+        window_start_at = excluded.window_start_at
     `);
     this.appendSyncLogStmt = db.prepare(`
       INSERT INTO sync_log (ts, account, source, status, messages_added, error_message)
@@ -627,6 +629,9 @@ export class SqliteMessageStore implements MessageStore {
       ...(row.last_sync_at !== null && {
         lastSyncAt: new Date(row.last_sync_at),
       }),
+      ...(row.window_start_at !== null && {
+        windowStartAt: new Date(row.window_start_at),
+      }),
     };
   }
 
@@ -637,6 +642,7 @@ export class SqliteMessageStore implements MessageStore {
       entry.folder ?? "",
       nullable(entry.deltaToken),
       entry.lastSyncAt === undefined ? null : entry.lastSyncAt.getTime(),
+      entry.windowStartAt === undefined ? null : entry.windowStartAt.getTime(),
     );
   }
 

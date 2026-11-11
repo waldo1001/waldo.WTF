@@ -8,13 +8,16 @@ import {
   type CalendarClient,
 } from "../sources/calendar.js";
 
-// Rolling window for a newly-enabled account's first sync — a year back
-// so "when did we meet about X" history questions work, plus two months
-// of runway. Subsequent ticks resume from the stored delta cursor; the
-// window does not float on later ticks (see calendar-overview.md's
-// cross-cutting decisions).
+// Window opened by /me/calendarView/delta: a year back so "when did we
+// meet about X" history questions work, plus two months of runway.
+// A calendarView delta cursor is bound to the window it was created with,
+// so following it forever froze the forward horizon at enable + 60 days.
+// Once the window is CALENDAR_WINDOW_REFRESH_DAYS old, the tick drains the
+// old cursor (keeping its removals) and then opens a fresh window, so the
+// horizon always reaches at least FORWARD - REFRESH days ahead.
 export const CALENDAR_WINDOW_BACK_DAYS = 365;
 export const CALENDAR_WINDOW_FORWARD_DAYS = 60;
+export const CALENDAR_WINDOW_REFRESH_DAYS = 7;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 const CALENDAR_SOURCE = "calendar" as const;
@@ -48,6 +51,7 @@ export async function syncCalendarEvents(
   );
 
   let cursor = existing?.deltaToken;
+  let windowStartAt = existing?.windowStartAt;
   const now = clock.now();
   const windowStartIso = new Date(
     now.getTime() - CALENDAR_WINDOW_BACK_DAYS * DAY_MS,
@@ -55,29 +59,51 @@ export async function syncCalendarEvents(
   const windowEndIso = new Date(
     now.getTime() + CALENDAR_WINDOW_FORWARD_DAYS * DAY_MS,
   ).toISOString();
+  // A missing windowStartAt (cursors from before schema v21) counts as due.
+  const windowIsStale = (): boolean =>
+    windowStartAt === undefined ||
+    now.getTime() - windowStartAt.getTime() >=
+      CALENDAR_WINDOW_REFRESH_DAYS * DAY_MS;
 
+  // `cursor`/`windowStartAt` always describe the last persisted state, so
+  // a 429 on the first page of a fresh window leaves the drained old
+  // cursor in place and the next tick simply tries the refresh again.
+  let refreshDue = false;
   let added = 0;
   let removed = 0;
 
+  // Mutation note: both `!== undefined` guards survive as equivalent (an
+  // explicit `undefined` property reads back as absent in both stores);
+  // they stay because exactOptionalPropertyTypes forbids the spread.
+  const persist = (): Promise<void> =>
+    store.setSyncState({
+      account: account.username,
+      source: CALENDAR_SOURCE,
+      folder: CALENDAR_FOLDER,
+      ...(cursor !== undefined && { deltaToken: cursor }),
+      ...(cursor !== undefined &&
+        windowStartAt !== undefined && { windowStartAt }),
+      lastSyncAt: clock.now(),
+    });
+
   for (;;) {
+    // undefined = open a fresh window (first sync, after a 410, or refresh).
+    const resumeFrom = refreshDue ? undefined : cursor;
     let page;
     try {
       page = await calendar.listCalendarViewDelta({
         account: account.username,
-        ...(cursor !== undefined
-          ? { cursor }
+        ...(resumeFrom !== undefined
+          ? { cursor: resumeFrom }
           : { windowStartIso, windowEndIso }),
       });
     } catch (err) {
       if (err instanceof DeltaTokenInvalidError) {
-        // Cursor expired server-side. Clear it so the next tick restarts
-        // from the window rather than retrying a dead cursor forever.
-        await store.setSyncState({
-          account: account.username,
-          source: CALENDAR_SOURCE,
-          folder: CALENDAR_FOLDER,
-          lastSyncAt: clock.now(),
-        });
+        // Cursor expired server-side. Clear it (and its window) so the
+        // next tick restarts from a fresh window rather than retrying a
+        // dead cursor forever.
+        cursor = undefined;
+        await persist();
         logger?.info(
           `calendar_delta_cursor_reset account=${account.username}`,
         );
@@ -86,19 +112,18 @@ export async function syncCalendarEvents(
       if (err instanceof GraphRateLimitedError || isTransient5xx(err)) {
         // Cursor already reflects every page processed so far (persisted
         // below, page-by-page) — stop here, next tick resumes cleanly.
-        await store.setSyncState({
-          account: account.username,
-          source: CALENDAR_SOURCE,
-          folder: CALENDAR_FOLDER,
-          ...(cursor !== undefined && { deltaToken: cursor }),
-          lastSyncAt: clock.now(),
-        });
+        await persist();
         return { added, removed };
       }
       // TokenExpiredError here means HttpCalendarClient already tried its
       // own forceRefresh retry and failed twice — genuine auth failure,
       // surface it. Any other error also surfaces as-is.
       throw err;
+    }
+
+    if (resumeFrom === undefined) {
+      refreshDue = false;
+      windowStartAt = now;
     }
 
     if (page.events.length > 0) {
@@ -115,19 +140,19 @@ export async function syncCalendarEvents(
       removed += page.removedIds.length;
     }
 
-    const nextCursor = page.nextLink ?? page.deltaLink;
-    await store.setSyncState({
-      account: account.username,
-      source: CALENDAR_SOURCE,
-      folder: CALENDAR_FOLDER,
-      ...(nextCursor !== undefined && { deltaToken: nextCursor }),
-      lastSyncAt: clock.now(),
-    });
+    cursor = page.nextLink ?? page.deltaLink;
+    await persist();
 
     if (page.deltaLink !== undefined) {
-      return { added, removed };
+      // A window opened this tick has windowStartAt = now, so it is never
+      // stale here: at most one refresh per tick.
+      if (!windowIsStale()) {
+        return { added, removed };
+      }
+      // Old cursor fully drained; re-open the window in this same tick.
+      refreshDue = true;
+      continue;
     }
-    cursor = page.nextLink;
     /* v8 ignore next -- defensive: a page with neither link would loop
        forever; FakeCalendarClient/HttpCalendarClient always supply one. @preserve */
     if (cursor === undefined) {

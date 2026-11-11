@@ -120,8 +120,11 @@ moves, the plan it touches has to move too.
   meet about X" questions work, plus two months of runway. Subsequent
   ticks resume from the per-account `@odata.deltaLink`. The window does
   **not** float on every tick — that's a property of the delta token.
-  A future "nightly horizon refresh" job (out of scope for the base
-  feature) will bump the window forward. **Implementation note:** if
+  **Horizon refresh (added 2026-11-11):** the deferred refresh job was
+  never built, so the horizon froze at enable + 60 days; it is now a
+  weekly in-tick re-baseline, see
+  [calendar-window-refresh.md](./done/calendar-window-refresh.md).
+  **Implementation note:** if
   Graph rejects a ~425-day initial range, slice 4 has a documented
   chunked-backfill fallback — see that slice's open questions.
 - **Calendar is per-account opt-in.** Unlike every other lake source

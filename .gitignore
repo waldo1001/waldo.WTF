@@ -16,6 +16,7 @@ data/
 lake.db
 lake.db-wal
 lake.db-shm
+lake.db-*
 
 # Node
 node_modules/

@@ -197,6 +197,41 @@ export function runMessageStoreContract(
       );
     });
 
+    it("setSyncState then getSyncState round-trips windowStartAt", async () => {
+      const { store } = await factory();
+      const entry: SyncStateEntry = {
+        account: "a@example.test",
+        source: "calendar",
+        folder: "default",
+        deltaToken: "delta-abc",
+        lastSyncAt: new Date("2026-11-11T09:00:00Z"),
+        windowStartAt: new Date("2026-11-04T09:00:00Z"),
+      };
+      await store.setSyncState(entry);
+      expect(
+        await store.getSyncState("a@example.test", "calendar", "default"),
+      ).toEqual(entry);
+    });
+
+    it("setSyncState without windowStartAt clears a stored one (whole-row replace)", async () => {
+      const { store } = await factory();
+      await store.setSyncState({
+        account: "a@example.test",
+        source: "calendar",
+        folder: "default",
+        deltaToken: "old",
+        windowStartAt: new Date("2026-11-04T09:00:00Z"),
+      });
+      await store.setSyncState({
+        account: "a@example.test",
+        source: "calendar",
+        folder: "default",
+      });
+      const got = await store.getSyncState("a@example.test", "calendar", "default");
+      expect(got?.windowStartAt).toBeUndefined();
+      expect(got?.deltaToken).toBeUndefined();
+    });
+
     it("setSyncState overwrites an existing entry for the same key", async () => {
       const { store } = await factory();
       await store.setSyncState({

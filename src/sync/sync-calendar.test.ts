@@ -14,6 +14,7 @@ import type { CalendarEvent } from "../store/types.js";
 import {
   CALENDAR_WINDOW_BACK_DAYS,
   CALENDAR_WINDOW_FORWARD_DAYS,
+  CALENDAR_WINDOW_REFRESH_DAYS,
   syncCalendarEvents,
 } from "./sync-calendar.js";
 
@@ -82,6 +83,7 @@ describe("syncCalendarEvents", () => {
       source: "calendar",
       folder: "default",
       deltaToken: "stored-delta-link",
+      windowStartAt: new Date("2026-08-11T12:00:00Z"),
     });
     const client = new ScriptedCalendarClient([
       { events: [], removedIds: [], deltaLink: "delta-2" },
@@ -219,5 +221,166 @@ describe("syncCalendarEvents", () => {
     const state = await store.getSyncState(account.username, "calendar", "default");
     expect(state?.deltaToken).toBe("final-delta");
     expect(state?.lastSyncAt).toEqual(clock.now());
+  });
+
+  describe("window refresh (forward horizon must not freeze)", () => {
+    const DAY = 86_400_000;
+    const now = new Date("2026-11-11T12:00:00Z");
+    const seedCursor = async (
+      store: InMemoryMessageStore,
+      windowStartAt: Date | undefined,
+    ): Promise<void> => {
+      await store.setSyncState({
+        account: account.username,
+        source: "calendar",
+        folder: "default",
+        deltaToken: "old-delta",
+        ...(windowStartAt !== undefined && { windowStartAt }),
+      });
+    };
+    const state = (store: InMemoryMessageStore) =>
+      store.getSyncState(account.username, "calendar", "default");
+
+    it("refresh interval is a week", () => {
+      expect(CALENDAR_WINDOW_REFRESH_DAYS).toBe(7);
+    });
+
+    it("first sync stores windowStartAt = now alongside the cursor", async () => {
+      const clock = new FakeClock(now);
+      const store = new InMemoryMessageStore();
+      const client = new ScriptedCalendarClient([
+        { events: [], removedIds: [], nextLink: "page-2" },
+        { events: [], removedIds: [], deltaLink: "delta-1" },
+      ]);
+      await syncCalendarEvents({ account, store, calendar: client, clock });
+      expect(await state(store)).toMatchObject({
+        deltaToken: "delta-1",
+        windowStartAt: now,
+      });
+    });
+
+    it("cursor younger than the refresh interval only drains the cursor", async () => {
+      const clock = new FakeClock(now);
+      const store = new InMemoryMessageStore();
+      const opened = new Date(now.getTime() - (CALENDAR_WINDOW_REFRESH_DAYS * DAY - 1));
+      await seedCursor(store, opened);
+      const client = new ScriptedCalendarClient([
+        { events: [], removedIds: [], deltaLink: "delta-2" },
+      ]);
+      await syncCalendarEvents({ account, store, calendar: client, clock });
+      expect(client.calls).toHaveLength(1);
+      expect(await state(store)).toMatchObject({
+        deltaToken: "delta-2",
+        windowStartAt: opened,
+      });
+    });
+
+    it("stale cursor is drained, then a fresh window is opened in the same tick", async () => {
+      const clock = new FakeClock(now);
+      const store = new InMemoryMessageStore();
+      await store.upsertEvents([event({ eventId: "evt-gone" })]);
+      await seedCursor(store, new Date(now.getTime() - CALENDAR_WINDOW_REFRESH_DAYS * DAY));
+      const client = new ScriptedCalendarClient([
+        { events: [], removedIds: ["evt-gone"], deltaLink: "old-drained" },
+        { events: [], removedIds: [], deltaLink: "new-delta" },
+      ]);
+      const result = await syncCalendarEvents({ account, store, calendar: client, clock });
+      expect(result.removed).toBe(1);
+      expect(client.calls).toHaveLength(2);
+      expect(client.calls[0]!.cursor).toBe("old-delta");
+      expect(client.calls[1]).toEqual({
+        account: account.username,
+        windowStartIso: new Date(now.getTime() - CALENDAR_WINDOW_BACK_DAYS * DAY).toISOString(),
+        windowEndIso: new Date(now.getTime() + CALENDAR_WINDOW_FORWARD_DAYS * DAY).toISOString(),
+      });
+      expect(await state(store)).toMatchObject({
+        deltaToken: "new-delta",
+        windowStartAt: now,
+      });
+    });
+
+    it("legacy cursor without windowStartAt is refreshed", async () => {
+      const clock = new FakeClock(now);
+      const store = new InMemoryMessageStore();
+      await seedCursor(store, undefined);
+      const client = new ScriptedCalendarClient([
+        { events: [], removedIds: [], deltaLink: "old-drained" },
+        { events: [], removedIds: [], deltaLink: "new-delta" },
+      ]);
+      await syncCalendarEvents({ account, store, calendar: client, clock });
+      expect(client.calls[1]!.windowStartIso).toBeDefined();
+      expect(await state(store)).toMatchObject({
+        deltaToken: "new-delta",
+        windowStartAt: now,
+      });
+    });
+
+    it("refresh picks up events beyond the old horizon", async () => {
+      // Regression: enabled 2026-08-18, so the original window ended
+      // ~2026-10-17 and later meetings were never synced.
+      const clock = new FakeClock(now);
+      const store = new InMemoryMessageStore();
+      await seedCursor(store, new Date("2026-08-18T12:00:00Z"));
+      const late = event({
+        eventId: "evt-november",
+        startAt: new Date("2026-11-20T09:00:00Z"),
+        endAt: new Date("2026-11-20T10:00:00Z"),
+      });
+      const client = new ScriptedCalendarClient([
+        { events: [], removedIds: [], deltaLink: "old-drained" },
+        { events: [late], removedIds: [], deltaLink: "new-delta" },
+      ]);
+      const result = await syncCalendarEvents({ account, store, calendar: client, clock });
+      expect(result.added).toBe(1);
+      const found = await store.getEventsInRange(
+        account.username,
+        new Date("2026-11-01T00:00:00Z"),
+        new Date("2026-12-01T00:00:00Z"),
+      );
+      expect(found.map((e) => e.eventId)).toEqual(["evt-november"]);
+    });
+
+    it("rate limit on the first refresh page keeps the drained cursor and its old windowStartAt", async () => {
+      const clock = new FakeClock(now);
+      const store = new InMemoryMessageStore();
+      const opened = new Date("2026-08-18T12:00:00Z");
+      await seedCursor(store, opened);
+      const client = new ScriptedCalendarClient([
+        { events: [], removedIds: [], deltaLink: "old-drained" },
+        new GraphRateLimitedError(30),
+      ]);
+      await syncCalendarEvents({ account, store, calendar: client, clock });
+      expect(await state(store)).toMatchObject({
+        deltaToken: "old-drained",
+        windowStartAt: opened,
+      });
+    });
+
+    it("rate limit mid-refresh keeps the new window's cursor and windowStartAt", async () => {
+      const clock = new FakeClock(now);
+      const store = new InMemoryMessageStore();
+      await seedCursor(store, new Date("2026-08-18T12:00:00Z"));
+      const client = new ScriptedCalendarClient([
+        { events: [], removedIds: [], deltaLink: "old-drained" },
+        { events: [], removedIds: [], nextLink: "new-page-2" },
+        new GraphRateLimitedError(30),
+      ]);
+      await syncCalendarEvents({ account, store, calendar: client, clock });
+      expect(await state(store)).toMatchObject({
+        deltaToken: "new-page-2",
+        windowStartAt: now,
+      });
+    });
+
+    it("delta-invalid clears windowStartAt along with the cursor", async () => {
+      const clock = new FakeClock(now);
+      const store = new InMemoryMessageStore();
+      await seedCursor(store, new Date(now.getTime() - DAY));
+      const client = new ScriptedCalendarClient([new DeltaTokenInvalidError()]);
+      await syncCalendarEvents({ account, store, calendar: client, clock });
+      const got = await state(store);
+      expect(got?.deltaToken).toBeUndefined();
+      expect(got?.windowStartAt).toBeUndefined();
+    });
   });
 });
