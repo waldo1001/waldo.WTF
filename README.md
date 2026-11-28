@@ -46,7 +46,7 @@ One Node + TypeScript process, one SQLite file (WAL mode, via
 channel messages + Yammer REST for Viva Engage, 5-minute polling,
 multi-account) and an HTTP MCP server
 (bearer-token auth, read-only tools: `get_recent_activity`, `search`,
-`get_thread`, `list_accounts`, `list_threads`, `get_sync_status`, plus
+`get_thread`, `find_related`, `list_accounts`, `list_threads`, `get_sync_status`, plus
 four steering tools that write only to the local `steering_rules`
 table). Runs locally during development; in production it runs **natively
 on a Mac mini** (`waldomacmini1`, no Docker) behind Tailscale, with the NAS

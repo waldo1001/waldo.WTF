@@ -50,6 +50,8 @@ export function decodeConversationIndex(
 export function conversationIndexFromRawJson(
   rawJson: string | undefined | null,
 ): string | undefined {
+  // Guard and catch-return are belt and braces: JSON.parse throws (and is
+  // caught) for undefined/null input anyway, so their mutants are equivalent.
   if (rawJson === undefined || rawJson === null) return undefined;
   try {
     const v = (JSON.parse(rawJson) as { conversationIndex?: unknown })

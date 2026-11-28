@@ -231,12 +231,78 @@ describe("handleFindRelated", () => {
     expect(r.count).toBe(0);
   });
 
+  it("accepts boundary and fractional window_days and limit", async () => {
+    for (const p of [
+      { window_days: 365, limit: 50 },
+      { window_days: 2.5 },
+    ]) {
+      await expect(
+        handleFindRelated(store(), clock, { message_id: `outlook:${ACC}:in-1`, ...p }),
+      ).resolves.toMatchObject({ count: expect.any(Number) });
+    }
+  });
+
+  it("a stored root (depth 0) delivered long after its client time is not a missing start", async () => {
+    const lateRoot = mail("late-root", {
+      threadId: "conv-L",
+      threadName: "Delayed delivery planning",
+      sentAt: new Date(day(3).getTime() + 30 * 60_000),
+      rawJson: JSON.stringify({ conversationIndex: syntheticConversationIndex(day(3), 0, 0x0c) }),
+    });
+    const r = await handleFindRelated(store([lateRoot]), clock, { message_id: `outlook:${ACC}:late-root` });
+    expect(r.anchor.conversationStartedAt).toBe(rootIso(day(3)));
+    expect("conversationStartMissing" in r.anchor).toBe(false);
+  });
+
+  it("missing-start boundary: exactly at the 5 minute tolerance is not missing, just after is", async () => {
+    const at = (offsetMs: number, id: string) => [
+      mail(`${id}-reply`, {
+        threadId: `conv-${id}`,
+        threadName: `Re: Boundary case ${id}`,
+        sentAt: new Date(day(4).getTime() + offsetMs),
+        rawJson: JSON.stringify({ conversationIndex: syntheticConversationIndex(day(4), 1, 0x0d) }),
+      }),
+    ];
+    const root = decodeConversationIndex(syntheticConversationIndex(day(4)))!.rootTime.getTime();
+    const delta = root - day(4).getTime(); // <= 0: header truncation
+    const onEdge = await handleFindRelated(store(at(5 * 60_000 + delta, "e")), clock, {
+      message_id: `outlook:${ACC}:e-reply`,
+    });
+    expect("conversationStartMissing" in onEdge.anchor).toBe(false);
+    const past = await handleFindRelated(store(at(5 * 60_000 + delta + 1, "p")), clock, {
+      message_id: `outlook:${ACC}:p-reply`,
+    });
+    expect(past.anchor.conversationStartMissing).toBe(true);
+  });
+
+  it("does not decode conversationIndex for non-Outlook anchors", async () => {
+    const s = new InMemoryMessageStore({
+      seed: {
+        messages: [
+          {
+            id: "teams:a@example.test:t2",
+            source: "teams",
+            account: ACC,
+            nativeId: "t2",
+            threadId: "19:chat2",
+            sentAt: day(0),
+            importedAt: day(0),
+            rawJson: JSON.stringify({ conversationIndex: syntheticConversationIndex(day(0)) }),
+          },
+        ],
+      },
+    });
+    const r = await handleFindRelated(s, clock, { message_id: "teams:a@example.test:t2" });
+    expect("conversationStartedAt" in r.anchor).toBe(false);
+  });
+
   it.each([
-    [{}, /message_id/],
-    [{ message_id: "" }, /message_id/],
+    [{}, /message_id must be a non-empty string/],
+    [{ message_id: "" }, /message_id must be a non-empty string/],
     [{ message_id: `outlook:${ACC}:in-1`, window_days: 0 }, /window_days/],
     [{ message_id: `outlook:${ACC}:in-1`, window_days: 366 }, /window_days/],
     [{ message_id: `outlook:${ACC}:in-1`, window_days: "7" }, /window_days/],
+    [{ message_id: `outlook:${ACC}:in-1`, window_days: Number.POSITIVE_INFINITY }, /window_days/],
     [{ message_id: `outlook:${ACC}:in-1`, limit: 0 }, /limit/],
     [{ message_id: `outlook:${ACC}:in-1`, limit: 51 }, /limit/],
     [{ message_id: `outlook:${ACC}:in-1`, limit: 2.5 }, /limit/],

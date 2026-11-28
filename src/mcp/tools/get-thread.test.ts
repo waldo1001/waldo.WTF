@@ -640,6 +640,17 @@ describe("handleGetThread anchored windows (jarvis B)", () => {
     expect("hasMoreAfter" in r).toBe(false);
   });
 
+  it("after equal to before is allowed and returns an empty range", async () => {
+    const r = await handleGetThread(seed(), clock, {
+      thread_id: "chat-w",
+      after: iso(3),
+      before: iso(3),
+    });
+    expect(r.count).toBe(0);
+    expect(r.hasMoreBefore).toBe(true);
+    expect(r.hasMoreAfter).toBe(true);
+  });
+
   it("after + before returns the range", async () => {
     const r = await handleGetThread(seed(), clock, {
       thread_id: "chat-w",
@@ -694,7 +705,10 @@ describe("handleGetThread anchored windows (jarvis B)", () => {
     [{ after: 12 as unknown as string }, /after/],
     [{ around_time: "yesterday-ish" }, /around_time/],
     [{ after: "2026-04-01T10:00:00Z", before: "2026-04-01T09:00:00Z" }, /after must be <= before/],
-    [{ around_message_id: "" }, /around_message_id/],
+    [{ around_message_id: "" }, /around_message_id must be a non-empty string/],
+    [{ around_message_id: 5 as unknown as string }, /around_message_id must be a non-empty string/],
+    [{ around_time: "2026-04-01T09:05:00Z", before: "2026-04-01T09:06:00Z" }, /^around_time cannot be combined with before$/],
+    [{ around_message_id: "x", after: "2026-04-01T09:00:00Z", before: "2026-04-01T09:06:00Z" }, /^around_message_id cannot be combined with before, after$/],
   ])("rejects invalid combination %j", async (extra, msg) => {
     await expect(
       handleGetThread(seed(), clock, { thread_id: "chat-w", ...extra }),

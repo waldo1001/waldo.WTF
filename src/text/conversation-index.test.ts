@@ -37,6 +37,10 @@ describe("decodeConversationIndex", () => {
     expect(decodeConversationIndex("not base64 at all!!")).toBeUndefined();
     const odd = Buffer.concat([header(root, 1), Buffer.alloc(3)]);
     expect(decodeConversationIndex(encode(odd))).toBeUndefined();
+    // 17 bytes: (17 - 22) % 5 is -0, so only the explicit length check rejects it
+    expect(decodeConversationIndex(encode(header(root, 1).subarray(0, 17)))).toBeUndefined();
+    // junk before valid base64 must not be skipped
+    expect(decodeConversationIndex("!!" + encode(header(root, 1)))).toBeUndefined();
     const zeroTime = Buffer.alloc(22);
     expect(decodeConversationIndex(encode(zeroTime))).toBeUndefined();
   });

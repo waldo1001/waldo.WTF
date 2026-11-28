@@ -63,4 +63,13 @@ describe("subjectKey", () => {
     expect("x".repeat(MIN_SUBJECT_KEY_LENGTH - 1).length).toBe(5);
     expect(subjectKey("x".repeat(MIN_SUBJECT_KEY_LENGTH))).toBe("xxxxxx");
   });
+
+  it("only strips prefixes at the start, never mid-subject", () => {
+    expect(subjectKey("Minutes re: budget planning")).toBe("minutes re: budget planning");
+  });
+
+  it("handles multi-digit counters and a tag glued to the subject", () => {
+    expect(subjectKey("RE[12]: Quarterly planning review")).toBe("quarterly planning review");
+    expect(subjectKey("[EXT]Quarterly planning review")).toBe("quarterly planning review");
+  });
 });

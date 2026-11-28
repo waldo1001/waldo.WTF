@@ -110,7 +110,7 @@ Typical prompts:
 - *"Did I mail Alice about it after Tuesday?"* →
   `by_owner: true`, `recipient_email: "<her address>"`, `after: "<iso>"`.
 
-### `get_thread(thread_id, limit?, include_body?, from_start?)`
+### `get_thread(thread_id, limit?, include_body?, from_start?, before?, after?, around_time?, around_message_id?)`
 
 Pull a conversation given a `thread_id` returned by one of the other
 tools. Used to get back-and-forth context. Resolves by the stored
@@ -124,9 +124,23 @@ the delta token for a forced resync.
 **Default returns the LATEST `limit` messages**, ordered
 chronologically (oldest→newest) within the returned slice. This is
 what almost every prompt wants ("summarize today's discussion in X",
-"what did Y say recently", "catch me up"). For long threads (>500
-messages), the older messages beyond the slice are simply not
-returned — there's no pagination today.
+"what did Y say recently", "catch me up").
+
+For long threads (a Teams 1:1 chat can hold thousands of messages),
+anchor the window instead:
+
+- `around_time: "2026-11-03"`: the messages on both sides of that
+  moment (half before, half from it; a bare date is 00:00 UTC). Use it
+  when a task is about a specific day.
+- `around_message_id: <id>`: centred on a message from a `search`
+  result; that message carries `isAnchor: true`.
+- `before` (exclusive) / `after` (inclusive): the same bounds as
+  `search`. `before` alone gives the latest messages older than it,
+  `after` the earliest from it, both a range.
+
+Every response says whether more exists: `hasMoreBefore: true` /
+`hasMoreAfter: true`. A missing flag means nothing older / newer is
+stored. Page backwards with `before: <oldest sentAt>`.
 
 Pass `from_start: true` only when the user explicitly asks how a long
 conversation began ("how did this thread start", "what was the
@@ -249,6 +263,27 @@ rules** — diagnostic tools always return the full inventory.
 Typical prompt: *"List every WhatsApp thread in the lake — are any of
 them split into duplicates?"*
 
+### `find_related(message_id, window_days?, limit?)`
+
+Outlook only. Finds threads that belong to a mail beyond its own
+thread. Needed because Exchange starts a **new conversation when a
+sender forwards a mail**: your reply to that forward lands in another
+thread than the original, and if the forward sits in a folder the lake
+does not sync (only Inbox and Sent Items are synced), nothing but the
+subject links the two.
+
+Each related thread lists `reasons` (today only `same_subject`: equal
+subject after stripping RE/FW/AW/Antw prefixes, same account, within
+`window_days`, default 60), `nearestMessageId` (feed it to `get_thread`
+with `around_message_id`), and, when Outlook's conversationIndex is
+stored, `conversationStartedAt` plus `conversationStartMissing: true`
+when the mail that started that conversation is not in the lake. Not
+filtered by steering.
+
+Typical prompt: *"Did I ever answer that reminder from 9 November?"*
+-> `search` finds the reminder, `find_related` surfaces your reply in
+the other thread.
+
 ### `get_sync_status()`
 
 Per-`(account, source)`: `lastSyncAt`, `lastOkAt`, `lastStatus`,
@@ -318,7 +353,9 @@ flags stale accounts, shows you what you missed while asleep.
 > *Did I reply to Sarah's email about the Q2 release?*
 
 Claude searches, finds the thread, pulls the full conversation, tells
-you whether your last message is at the bottom or hers is.
+you whether your last message is at the bottom or hers is. If your reply is not in that thread, `find_related` on her mail
+finds a reply that landed in a different thread (e.g. you answered her
+forward).
 
 ### Customer meeting prep
 

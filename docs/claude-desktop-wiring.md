@@ -52,7 +52,8 @@ curl -sS http://localhost:8765/ \
 You should see an `initialize` result advertising `tools` capability.
 A follow-up `tools/list` call (same headers) will list the v1 MCP
 surface: `get_recent_activity`, `get_sync_status`, `search`,
-`get_thread`, `list_accounts`, `list_threads`, `diagnose_sync_health`.
+`get_thread`, `list_accounts`, `list_threads`, `find_related`,
+`diagnose_sync_health` (plus the event and steering tools).
 See [user-guide.md §2](user-guide.md) for what each one does.
 
 ## 3. Claude Desktop config
