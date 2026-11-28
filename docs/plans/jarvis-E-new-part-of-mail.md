@@ -429,3 +429,12 @@ Run from a session with the waldo-wtf MCP connected, read-only:
    **39b** covers that combination.
 8. **Files touched** drop `src/mcp/mcp-server.test.ts` unless a schema test breaks, and add
    `src/mcp/tools/new-part-tools.test.ts`. Still no sync, store, schema or migration change.
+9. **Signature also stripped under `no_quote_found`** (follows from Q1: "strip recognised
+   signatures inside newPart"). An original mail with a recognised signature block returns
+   `newPartStatus: "no_quote_found"` with the signature removed and
+   `newPartSignatureStripped: true`. The tool description says "newPart is the full body
+   (minus a recognised signature)". `undetermined` still returns the full body untouched.
+10. **Mutation work simplified the code**: `extractNewPart` now accepts `undefined` values
+   in its input (no conditional spreads), and the signature lookup scans the whole HTML and
+   relies on the "must shorten the result" rule, which already excludes signatures inside
+   the quoted part.
