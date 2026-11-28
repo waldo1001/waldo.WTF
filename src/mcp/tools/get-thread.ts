@@ -6,6 +6,11 @@ import {
 } from "../../store/message-store.js";
 import type { ChatType, Message, MessageSource } from "../../store/types.js";
 import { MAX_TOTAL_BODY_CHARS, projectBody } from "./body-projection.js";
+import {
+  IDENTITY_FIELDS_DESCRIPTION,
+  projectIdentity,
+  type ProjectedIdentity,
+} from "./identity-projection.js";
 import { InvalidParamsError } from "./get-recent-activity.js";
 
 const SNIPPET_MAX = 280;
@@ -17,7 +22,7 @@ export interface GetThreadParams {
   readonly from_start?: boolean;
 }
 
-export interface ProjectedThreadMessage {
+export interface ProjectedThreadMessage extends ProjectedIdentity {
   readonly id: string;
   readonly source: MessageSource;
   readonly account: string;
@@ -53,6 +58,10 @@ export const GET_THREAD_TOOL = {
     'Prefer this over search when the user references a specific person or conversation by name ("did my wife send me...", "what did Gunter say about..."). A thread dump of ~50-200 messages is cheap and avoids the tokenization/language pitfalls of full-text search. Use search to find threads; use get_thread to read them.',
     "",
     'Pass `include_body: true` only when the user wants the *text* of the messages (e.g. "read me the mail", "what did it say", "summarize"). Otherwise the default (snippets only) is cheaper on context. Very long bodies are head-truncated and flagged with `bodyTruncated: true`; when the per-call body budget is exhausted, later messages are returned without a body and the response carries `bodyBudgetExhausted: true`.',
+    "",
+    "`fromMe: true` (existing) is emitted only for owner messages; prefer `byOwner`, which also distinguishes \"not the owner\" from \"unknown\".",
+    "",
+    IDENTITY_FIELDS_DESCRIPTION,
   ].join("\n"),
   inputSchema: {
     type: "object",
@@ -169,5 +178,6 @@ function projectCore(m: Message): ProjectedThreadMessage {
     ...(m.replyToId !== undefined && { replyToId: m.replyToId }),
     ...(m.mentions !== undefined && { mentions: m.mentions }),
     ...(m.fromMe === true && { fromMe: true as const }),
+    ...projectIdentity(m),
   };
 }

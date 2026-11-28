@@ -6,6 +6,11 @@ import type {
   Message,
   MessageSource,
 } from "../../store/types.js";
+import {
+  IDENTITY_FIELDS_DESCRIPTION,
+  projectIdentity,
+  type ProjectedIdentity,
+} from "./identity-projection.js";
 
 export class InvalidParamsError extends Error {
   constructor(message: string) {
@@ -40,7 +45,7 @@ export interface GetRecentActivityParams {
   readonly to?: string;
 }
 
-export interface ProjectedMessage {
+export interface ProjectedMessage extends ProjectedIdentity {
   readonly id: string;
   readonly source: MessageSource;
   readonly account: string;
@@ -87,6 +92,10 @@ export const GET_RECENT_ACTIVITY_TOOL = {
     "hours sets the lower bound (from = now - hours). to sets the upper bound; when kinds includes \"event\" it defaults to now + 7 days so upcoming meetings are covered — recent activity now includes things that haven't happened yet.",
     "",
     'Use this as the source-of-truth probe when you need to confirm whether a given source (outlook, teams, whatsapp, viva-engage) has any recent data. A single call with sources: ["whatsapp"] and a wide hours window is the correct way to verify presence — more reliable than inferring from get_sync_status.',
+    "",
+    "`replied` reflects whether the latest in-window message of the thread was sent by the owner.",
+    "",
+    IDENTITY_FIELDS_DESCRIPTION,
   ].join("\n"),
   inputSchema: {
     type: "object",
@@ -294,5 +303,6 @@ function project(
     ...(m.replyToId !== undefined && { replyToId: m.replyToId }),
     ...(m.mentions !== undefined && { mentions: m.mentions }),
     ...(replied !== undefined && { replied }),
+    ...projectIdentity(m),
   };
 }

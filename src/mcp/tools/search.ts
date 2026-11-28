@@ -7,6 +7,11 @@ import type {
   TranscriptSearchHit,
 } from "../../store/types.js";
 import { MAX_TOTAL_BODY_CHARS, projectBody } from "./body-projection.js";
+import {
+  IDENTITY_FIELDS_DESCRIPTION,
+  projectIdentity,
+  type ProjectedIdentity,
+} from "./identity-projection.js";
 import { InvalidParamsError } from "./get-recent-activity.js";
 
 export const DEFAULT_SEARCH_LIMIT = 20;
@@ -27,9 +32,11 @@ export interface SearchParams {
   readonly after?: string;
   readonly before?: string;
   readonly kinds?: readonly SearchKind[];
+  readonly by_owner?: boolean;
+  readonly recipient_email?: string;
 }
 
-export interface ProjectedSearchMessage {
+export interface ProjectedSearchMessage extends ProjectedIdentity {
   readonly id: string;
   readonly source: Message["source"];
   readonly account: string;
@@ -106,6 +113,10 @@ export const SEARCH_TOOL = {
     'Pass `include_body: true` only when the user wants the full text of the matched messages (e.g. "read me the mail", "quote what it said"). Otherwise snippets are enough. Bodies are head-truncated per message (flagged with `bodyTruncated: true`) and the response carries `bodyBudgetExhausted: true` when later hits had to be returned without a body to protect context.',
     "",
     'Default kinds is ["message"] — the original response shape (hits carry `message` directly). Pass kinds: ["transcript"] or ["message", "transcript"] to also search meeting transcripts (requires --transcripts-enable for the account); each hit then carries a `kind` field plus either `message` or `segment`. `sender_email`/`sender_name`/`after`/`before`/`include_body` are message-only filters — transcript hits only use `query`, and a transcript-kind search with no query text returns zero transcript hits rather than an error.',
+    "",
+    'Owner / recipient filters (message-only): `by_owner: true` returns only messages the account owner sent, `by_owner: false` only messages known not to be from the owner (unknown never matches either). `recipient_email` matches any To / Cc / Bcc address exactly (case-insensitive, Outlook only). Example "what did I send to X after T": {by_owner: true, recipient_email: "x@example.com", after: "<iso>"}.',
+    "",
+    IDENTITY_FIELDS_DESCRIPTION,
   ].join("\n"),
   inputSchema: {
     type: "object",
@@ -114,7 +125,7 @@ export const SEARCH_TOOL = {
         type: "string",
         minLength: 1,
         description:
-          "Free-text search query. Optional when sender_email or sender_name is set, but at least one of query/sender_email/sender_name is required.",
+          "Free-text search query. Optional when another structured filter is set, but at least one of query/sender_email/sender_name/by_owner/recipient_email is required.",
       },
       kinds: {
         type: "array",
@@ -134,6 +145,17 @@ export const SEARCH_TOOL = {
         minLength: 1,
         description:
           "Structured filter on the sender's display name (case-insensitive substring match). Handles display-name variations like 'Gunter Peeters' vs 'Peeters, Gunter'.",
+      },
+      by_owner: {
+        type: "boolean",
+        description:
+          "Structured filter on the owner flag: true = only messages sent by the account owner, false = only messages known not to be from the owner. Messages whose owner is unknown never match.",
+      },
+      recipient_email: {
+        type: "string",
+        minLength: 1,
+        description:
+          "Structured filter on recipients: case-insensitive exact match against any To / Cc / Bcc address (Outlook only).",
       },
       after: {
         type: "string",
@@ -190,12 +212,25 @@ export async function handleSearch(
     "sender_name",
   );
   if (
+    params.by_owner !== undefined &&
+    typeof params.by_owner !== "boolean"
+  ) {
+    throw new InvalidParamsError("by_owner must be a boolean");
+  }
+  const byOwner = params.by_owner;
+  const recipientEmail = validateOptionalNonEmptyString(
+    params.recipient_email,
+    "recipient_email",
+  );
+  if (
     !queryProvided &&
     senderEmail === undefined &&
-    senderName === undefined
+    senderName === undefined &&
+    byOwner === undefined &&
+    recipientEmail === undefined
   ) {
     throw new InvalidParamsError(
-      "at least one of query, sender_email, or sender_name is required",
+      "at least one of query, sender_email, sender_name, by_owner, or recipient_email is required",
     );
   }
   const after = validateOptionalIso(params.after, "after");
@@ -239,6 +274,8 @@ export async function handleSearch(
     const messages = await searchMessagesProjected(store, storeQuery, limit, {
       includeMuted,
       includeBody,
+      ...(byOwner !== undefined && { byOwner }),
+      ...(recipientEmail !== undefined && { recipientEmail }),
       ...(senderEmail !== undefined && { senderEmail }),
       ...(senderName !== undefined && { senderName }),
       ...(after !== undefined && { after }),
@@ -266,6 +303,8 @@ export async function handleSearch(
     const messages = await searchMessagesProjected(store, storeQuery, limit, {
       includeMuted,
       includeBody,
+      ...(byOwner !== undefined && { byOwner }),
+      ...(recipientEmail !== undefined && { recipientEmail }),
       ...(senderEmail !== undefined && { senderEmail }),
       ...(senderName !== undefined && { senderName }),
       ...(after !== undefined && { after }),
@@ -320,6 +359,8 @@ function mutedHint(includeMuted: boolean, mutedCount: number): string | undefine
 interface SearchMessagesProjectedOptions {
   readonly includeMuted: boolean;
   readonly includeBody: boolean;
+  readonly byOwner?: boolean;
+  readonly recipientEmail?: string;
   readonly senderEmail?: string;
   readonly senderName?: string;
   readonly after?: Date;
@@ -338,6 +379,10 @@ async function searchMessagesProjected(
 }> {
   const { hits, mutedCount } = await store.searchMessages(storeQuery, limit, {
     includeMuted: opts.includeMuted,
+    ...(opts.byOwner !== undefined && { byOwner: opts.byOwner }),
+    ...(opts.recipientEmail !== undefined && {
+      recipientEmail: opts.recipientEmail,
+    }),
     ...(opts.senderEmail !== undefined && { senderEmail: opts.senderEmail }),
     ...(opts.senderName !== undefined && { senderName: opts.senderName }),
     ...(opts.after !== undefined && { after: opts.after }),
@@ -410,6 +455,7 @@ function projectCore(h: SearchHit): ProjectedSearchHit {
       ...(m.chatType !== undefined && { chatType: m.chatType }),
       ...(m.replyToId !== undefined && { replyToId: m.replyToId }),
       ...(m.mentions !== undefined && { mentions: m.mentions }),
+      ...projectIdentity(m),
     },
     snippet: h.snippet,
     rank: h.rank,
