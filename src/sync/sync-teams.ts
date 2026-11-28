@@ -11,7 +11,12 @@ import {
   type TeamsMention,
   type TeamsMessage,
 } from "../sources/teams.js";
-import { ownerObjectIdFrom, teamsByOwner, teamsSenderFrom } from "./owner-identity.js";
+import {
+  ownerObjectIdFrom,
+  resolveTeamsOwner,
+  teamsByOwner,
+  teamsSenderFrom,
+} from "./owner-identity.js";
 
 export interface SyncTeamsDeps {
   readonly account: Account;
@@ -183,17 +188,7 @@ export async function syncTeams(deps: SyncTeamsDeps): Promise<SyncTeamsResult> {
 
   const chats = await listAllChats(teams, token.token);
 
-  // Owner identity first: persist the owner object id (read-time owner checks)
-  // and resolve rows synced before the owner id was known.
-  const ownerObjectId = ownerObjectIdFrom(account);
-  if (ownerObjectId !== undefined) {
-    await store.setAccountOwnerObjectId(account.username, ownerObjectId);
-    await store.markTeamsOwner({
-      account: account.username,
-      source: "teams",
-      ownerSenderId: ownerObjectId,
-    });
-  }
+  await resolveTeamsOwner(store, account, "teams");
 
   let added = 0;
   for (const chat of chats) {

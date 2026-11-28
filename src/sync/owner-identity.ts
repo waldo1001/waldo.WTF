@@ -1,3 +1,4 @@
+import type { MessageStore } from "../store/message-store.js";
 import type { MessageRecipients, SenderType } from "../store/types.js";
 
 export interface TeamsSender {
@@ -107,4 +108,23 @@ export function outlookByOwner(
 ): boolean | undefined {
   if (senderEmail === undefined) return undefined;
   return senderEmail.toLowerCase() === accountUsername.toLowerCase();
+}
+
+// Run at the start of each Teams / Teams-channel sync: persist the owner
+// object id on the account (read-time owner checks, e.g. reactions) and
+// resolve rows synced before the owner id was known. Idempotent; a no-op
+// when the owner id cannot be derived.
+export async function resolveTeamsOwner(
+  store: MessageStore,
+  account: { readonly username: string; readonly homeAccountId: string },
+  source: "teams" | "teams-channel",
+): Promise<void> {
+  const ownerObjectId = ownerObjectIdFrom(account);
+  if (ownerObjectId === undefined) return;
+  await store.setAccountOwnerObjectId(account.username, ownerObjectId);
+  await store.markTeamsOwner({
+    account: account.username,
+    source,
+    ownerSenderId: ownerObjectId,
+  });
 }

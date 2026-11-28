@@ -1657,7 +1657,6 @@ describe("schema / calendar window baseline (migration 21)", () => {
 });
 
 describe("schema / recipients + sender identity (migration 22)", () => {
-  const OWNER = "00000000-0000-0000-0000-00000000000a";
   const OTHER = "00000000-0000-0000-0000-00000000000b";
   const APP = "00000000-0000-0000-0000-0000000000ac";
 
@@ -1889,7 +1888,6 @@ describe("schema / recipients + sender identity (migration 22)", () => {
       .prepare("SELECT rowid FROM messages_fts WHERE messages_fts MATCH 'Build'")
       .all();
     expect(hits).toHaveLength(1);
-    void OWNER;
   });
 
   it("migration 22 sets sender_type system only when eventDetail is present; from null without eventDetail leaves sender_type and sent_by_owner NULL", () => {

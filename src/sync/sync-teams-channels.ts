@@ -20,7 +20,12 @@ import {
   type TeamsChannelClient,
   type TeamsChannelMessage,
 } from "../sources/teams-channel.js";
-import { ownerObjectIdFrom, teamsByOwner, teamsSenderFrom } from "./owner-identity.js";
+import {
+  ownerObjectIdFrom,
+  resolveTeamsOwner,
+  teamsByOwner,
+  teamsSenderFrom,
+} from "./owner-identity.js";
 
 export interface SyncTeamsChannelsDeps {
   readonly account: Account;
@@ -312,15 +317,7 @@ export async function syncTeamsChannels(
     return { added: 0, removed: 0, perSubscription: [] };
   }
 
-  const ownerObjectId = ownerObjectIdFrom(account);
-  if (ownerObjectId !== undefined) {
-    await store.setAccountOwnerObjectId(account.username, ownerObjectId);
-    await store.markTeamsOwner({
-      account: account.username,
-      source: "teams-channel",
-      ownerSenderId: ownerObjectId,
-    });
-  }
+  await resolveTeamsOwner(store, account, "teams-channel");
 
   const tokenCache = new Map<string, AccessToken | Error>();
   const getTokenForTenant = async (

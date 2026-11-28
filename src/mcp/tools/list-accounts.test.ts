@@ -1,4 +1,6 @@
+import Database from "better-sqlite3";
 import { describe, expect, it } from "vitest";
+import { SqliteMessageStore } from "../../store/sqlite-message-store.js";
 import { FakeClock } from "../../testing/fake-clock.js";
 import { InMemoryMessageStore } from "../../testing/in-memory-message-store.js";
 import {
@@ -71,5 +73,30 @@ describe("handleListAccounts", () => {
       "b@example.test",
       "c@example.test",
     ]);
+  });
+});
+
+describe("list_accounts pinned shape (Jarvis A)", () => {
+  it("list_accounts pins {count, accounts} and per-account keys; the stored owner object id is never exposed", async () => {
+    const db = new Database(":memory:");
+    const store = new SqliteMessageStore(db);
+    await store.upsertAccount({
+      username: "a@example.test",
+      displayName: "Owner Example",
+      tenantId: "t",
+      addedAt: new Date("2026-04-01T00:00:00Z"),
+    });
+    await store.setAccountOwnerObjectId("a@example.test", "00000000-0000-0000-0000-00000000000a");
+    const result = await handleListAccounts(store, clock);
+    expect(result).toStrictEqual({
+      count: 1,
+      accounts: [
+        {
+          username: "a@example.test",
+          displayName: "Owner Example",
+          addedAt: "2026-04-01T00:00:00.000Z",
+        },
+      ],
+    });
   });
 });
