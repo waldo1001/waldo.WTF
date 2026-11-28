@@ -15,6 +15,62 @@ Shared input: [jarvis-facts-phase0-findings.md](jarvis-facts-phase0-findings.md)
 Measured on the live lake 2026-11-28 (read-only `sqlite3 -readonly` over SSH) and in the
 code on `main`. No names, addresses or content in this file.
 
+## 0. Build-phase review against A, B, C (main 089c2d5, schema 23) - DEVIATIONS
+
+Re-read 2026-11-28 in worktree `waldo.WTF-wt-D` before any code. Waiting for the
+orchestrator's answer on D1-D6 before FRAME/RED.
+
+- **D1 (a) Partial payload vs A/B columns - plan holds, scope widened.** Today a partial
+  payload, through A's `toMessage` + the full upsert, also NULLs `recipients_json`,
+  `sent_by_owner` (and resets `from_me` to 0) and `subject_key`. Live: all 161 stubs have
+  NULL recipients_json / sent_by_owner / subject_key. `patchMessageState` touches only
+  is_read, flag_status, importance, categories_json, raw_json (json_patch), imported_at, so
+  A's and B's columns survive. Added RED tests: after a patch, recipients_json,
+  sent_by_owner, from_me, subject_key, thread_id, sent_at, body are unchanged; the heal's
+  full refetch restores recipients_json / sent_by_owner / subject_key on stubs.
+- **D2 Migration 24 location backfill - plan was wrong, corrected.** The plan derived
+  `location` from `from_me`. Since A, `from_me = 1` also marks owner-sent mail that sits in
+  the **Inbox** (live: 8 rows). Corrected rule: per account, the Inbox folder id is the
+  `parentFolderId` of its `from_me = 0` rows (live: exactly one value per account, verified);
+  `location = 'inbox'` when the row's parentFolderId equals it, else `'sentItems'`. Computed
+  via a temp table per account, not a correlated subquery. RED test: owner-sent row in the
+  Inbox folder gets `inbox`.
+- **D3 (b) include_removed in get_thread windows.** New store option
+  `excludeRemoved?: boolean` on `GetThreadWindowOptions`, appended to the same clause string
+  as C's `excludeSystemEvents` (`(location IS NULL OR location IN ('inbox','sentItems'))`),
+  so it applies to every window kind, `hasMoreBefore/After`, and the empty-slice flags, and
+  ANDs with excludeSystemEvents. Tool: `include_removed` default true -> excludeRemoved only
+  when `include_removed: false`. Same rule as C for the anchor: an `around_message_id` that
+  points at a tombstone is still returned. Polarity: search / get_recent_activity /
+  list_threads store options are `includeRemoved?` (default exclude), getThreadWindow is
+  `excludeRemoved?` (default include), so a caller passing nothing gets the approved
+  default. `getThread` (old, used only by get_event for Teams meeting chats) is untouched:
+  Teams rows have `location` NULL. RED tests: each window kind x include_removed false,
+  hasMore flags skip tombstones, combined with exclude_system_events.
+- **D4 (c) find_related and tombstones - proposal, needs your decision.** Tombstones keep
+  `subject_key` and `thread_id`, so B's `findRelatedThreads` will match and count them.
+  Proposal (recommended): tombstones count and appear (an archived forward is exactly the
+  "where did it go / was it answered" evidence find_related exists for); `messageCount`
+  keeps B's documented meaning "all stored rows" (now incl. removed); each `threads[]` item
+  gains `removedMessageCount` (number, only when > 0) and the anchor gains
+  `threadRemovedMessageCount` (only when > 0); `nearestMessageId` may be a tombstone, which
+  works with get_thread because removed mail is included there by default. No new param
+  on find_related. Alternative: exclude tombstones from candidates and counts (messageCount
+  = live rows, consistent with list_threads' default) at the cost of losing archived
+  evidence. Either way the tool description states it.
+- **D5 (d) Option C slimming keeps what A, B, C, E need.** Slim = `body_html = NULL`,
+  `raw_json = json_remove(raw_json, '$.body', '$.uniqueBody')`. Kept: plain `body` (E's text
+  path, snippets, include_body, FTS, steering body_contains), `recipients_json` (A),
+  `sent_by_owner`/`from_me` (A), `subject_key` + `thread_id` (B), raw_json's
+  `conversationIndex` (B's conversationStartedAt), `internetMessageId`, toRecipients etc.
+  `body` is not written, so A's narrowed `messages_au` does not reindex FTS. C: no Teams row
+  is ever slimmed (location NULL). RED test pins every kept column on a slimmed row.
+- **D6 Store plumbing.** New columns flow through B's `SELECT *` in getThreadWindow /
+  getMessage; search / getRecentMessages list columns explicitly and get the new ones
+  added. `internet_message_id` is write-only like B's `subject_key` (not projected).
+  Upsert SQL gains flag_status, importance, categories_json, location, location_changed_at
+  (reset to NULL on a full upsert), internet_message_id.
+
 ## 1. Goal
 
 What the owner did to a mail in Outlook (read it, flagged it, categorised it, archived or
