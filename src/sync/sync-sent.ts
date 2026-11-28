@@ -5,6 +5,18 @@ import type { MessageStore } from "../store/message-store.js";
 import type { Message } from "../store/types.js";
 import type { GraphClient, GraphMessage } from "../sources/graph.js";
 import { htmlToText } from "../text/html-to-text.js";
+import type { Logger } from "../logger.js";
+import {
+  applyOutlookDeltaPage,
+  FolderIdCache,
+  fullPayloadState,
+  healOutlookStubs,
+  logRemovals,
+  MAX_LOCATION_LOOKUPS_PER_TICK,
+  newRemovalStats,
+  STUB_HEAL_PER_TICK,
+  type OutlookFolderContext,
+} from "./outlook-mail-state.js";
 import { outlookRecipientsFrom } from "./owner-identity.js";
 
 export const DEFAULT_SENT_DELTA_ENDPOINT =
@@ -20,14 +32,17 @@ export interface SyncSentDeps {
   readonly clock: Clock;
   readonly deltaEndpoint?: string;
   readonly backfillDays?: number;
+  // Jarvis D. logger: the removed-count line; folderCache: well-known
+  // folder ids, shared across ticks by the scheduler.
+  readonly logger?: Logger;
+  readonly folderCache?: FolderIdCache;
+  readonly maxLocationLookups?: number;
 }
 
 export interface SyncSentResult {
   readonly added: number;
   readonly removed: number;
 }
-
-const isRemoved = (m: GraphMessage): boolean => m["@removed"] !== undefined;
 
 const toSentMessage = (
   g: GraphMessage,
@@ -47,6 +62,7 @@ const toSentMessage = (
     fromMe: true,
     // The Sent Items folder is the source of truth for "sent by the owner".
     byOwner: true,
+    ...fullPayloadState(g, "sentItems"),
     ...(recipients !== undefined && { recipients }),
     ...(g.conversationId !== undefined ? { threadId: g.conversationId } : {}),
     ...(g.subject !== null && g.subject !== undefined
@@ -93,30 +109,24 @@ export async function syncSent(deps: SyncSentDeps): Promise<SyncSentResult> {
     url = baseEndpoint;
   }
 
+  const ctx: OutlookFolderContext = {
+    account,
+    graph,
+    store,
+    clock,
+    token: token.token,
+    folder: "sentItems",
+    folderCache: deps.folderCache ?? new FolderIdCache(),
+    maxLocationLookups: deps.maxLocationLookups ?? MAX_LOCATION_LOOKUPS_PER_TICK,
+    toMessage: (g, importedAt) => toSentMessage(g, account.username, importedAt),
+  };
+  const stats = newRemovalStats();
   let added = 0;
-  let removed = 0;
   let finalDeltaLink: string | undefined;
 
   for (;;) {
     const res = await graph.getDelta(url, token.token);
-    const importedAt = clock.now();
-    const toUpsert: Message[] = [];
-    const toDelete: string[] = [];
-    for (const g of res.value) {
-      if (isRemoved(g)) {
-        toDelete.push(`outlook:${account.username}:${g.id}`);
-      } else {
-        toUpsert.push(toSentMessage(g, account.username, importedAt));
-      }
-    }
-    if (toUpsert.length > 0) {
-      const r = await store.upsertMessages(toUpsert);
-      added += r.added + r.updated;
-    }
-    if (toDelete.length > 0) {
-      const r = await store.deleteMessages(toDelete);
-      removed += r.deleted;
-    }
+    added += await applyOutlookDeltaPage(ctx, res.value, clock.now(), stats);
     if (res["@odata.nextLink"]) {
       url = res["@odata.nextLink"];
       continue;
@@ -124,6 +134,7 @@ export async function syncSent(deps: SyncSentDeps): Promise<SyncSentResult> {
     finalDeltaLink = res["@odata.deltaLink"];
     break;
   }
+  logRemovals(deps.logger, "sentItems", stats);
 
   await store.setSyncState({
     account: account.username,
@@ -133,5 +144,5 @@ export async function syncSent(deps: SyncSentDeps): Promise<SyncSentResult> {
     lastSyncAt: clock.now(),
   });
 
-  return { added, removed };
+  return { added, removed: stats.removed };
 }

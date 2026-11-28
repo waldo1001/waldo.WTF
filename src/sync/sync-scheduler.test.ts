@@ -1725,3 +1725,54 @@ describe("SyncScheduler", () => {
     expect(tcRow?.errorMessage).toContain(a1.tenantId);
   });
 });
+
+describe("SyncScheduler Outlook mail state wiring (Jarvis D)", () => {
+  it("passes its logger to the Outlook syncs and resolves folder ids once across ticks", async () => {
+    const a = acc("d");
+    const store = new InMemoryMessageStore();
+    const full = (id: string) => ({
+      id,
+      receivedDateTime: "2026-04-13T10:00:00Z",
+      subject: "s",
+      conversationId: "c",
+      internetMessageId: `<${id}@x.invalid>`,
+    });
+    const removed = (id: string) => ({ id, receivedDateTime: "", subject: null, "@removed": { reason: "deleted" } });
+    const graph = new FakeGraphClient({
+      steps: [
+        { kind: "ok", response: ok({ value: [full("m1"), full("m2")], "@odata.deltaLink": "i1" }) },
+        sentOk,
+        { kind: "ok", response: ok({ value: [removed("m1")], "@odata.deltaLink": "i2" }) },
+        sentOk,
+        { kind: "ok", response: ok({ value: [removed("m2")], "@odata.deltaLink": "i3" }) },
+        sentOk,
+      ],
+      byInternetMessageId: {
+        "<m1@x.invalid>": [{ id: "n1", parentFolderId: "f-arch" }],
+        "<m2@x.invalid>": [{ id: "n2", parentFolderId: "f-arch" }],
+      },
+      wellKnownFolders: { inbox: "f-in", sentitems: "f-sent", archive: "f-arch" },
+    });
+    const logs: string[] = [];
+    const scheduler = new SyncScheduler({
+      auth: new FakeAuthClient({ accounts: [a], tokens: new Map([[a.homeAccountId, tok(a)]]) }),
+      graph,
+      store,
+      clock: new FakeClock(new Date("2026-04-13T12:00:00Z")),
+      setTimer: makeFakeSetTimer().setTimer,
+      intervalMs: 1000,
+      logger: { info: (m) => logs.push(m), error: (m) => logs.push(m) },
+    });
+
+    await scheduler.runOnce();
+    await scheduler.runOnce();
+    await scheduler.runOnce();
+
+    expect((await store.getMessage(`outlook:${a.username}:m2`))?.location).toBe("archive");
+    expect(graph.lookups.filter((l) => l.method === "getWellKnownFolderId")).toHaveLength(5);
+    expect(logs.filter((l) => l.startsWith("outlook sync removals:"))).toEqual([
+      "outlook sync removals: folder=inbox removed=1 resolved=1 unresolved=0",
+      "outlook sync removals: folder=inbox removed=1 resolved=1 unresolved=0",
+    ]);
+  });
+});

@@ -281,6 +281,7 @@ export async function main(opts: MainOptions = {}): Promise<MainResult> {
     ...(config.backfillDays !== undefined && {
       backfillDays: config.backfillDays,
     }),
+    logger,
     onTickComplete: (summary: TickSummary) => {
       logger.info(
         `sync tick complete: ${summary.accounts} account(s), ` +

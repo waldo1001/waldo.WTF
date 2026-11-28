@@ -197,7 +197,7 @@ describe("syncSent", () => {
     expect(decodeURIComponent(url)).toContain("2026-04-13T12:00:00.000Z");
   });
 
-  it("handles @removed tombstones by deleting the matching row", async () => {
+  it("handles @removed entries by tombstoning the matching row (Jarvis D: was a delete)", async () => {
     const store = new InMemoryMessageStore();
     const clock = new FakeClock(new Date("2026-04-13T12:00:00Z"));
     const graph = new FakeGraphClient({
@@ -391,5 +391,66 @@ describe("syncSent recipients + owner flag (Jarvis A)", () => {
       cc: [],
       bcc: [{ name: "Erin Example", email: "erin@example.invalid" }],
     });
+  });
+});
+
+describe("syncSent mail state (Jarvis D)", () => {
+  const NOW = new Date("2026-04-13T12:00:00Z");
+  const ID = (n: string) => `outlook:${account.username}:${n}`;
+  const run = async (pages: GraphMessage[][], extra: Partial<ConstructorParameters<typeof FakeGraphClient>[0]> = {}) => {
+    const store = new InMemoryMessageStore();
+    const graph = new FakeGraphClient({
+      steps: pages.map((value, i) => ({
+        kind: "ok" as const,
+        response: okResponse({ value, "@odata.deltaLink": `d${i}` }),
+      })),
+      wellKnownFolders: { inbox: "f-in", sentitems: "f-sent", deleteditems: "f-del" },
+      ...extra,
+    });
+    const logs: string[] = [];
+    const logger = { info: (m: string) => logs.push(m), error: (m: string) => logs.push(m) };
+    for (let i = 0; i < pages.length; i++) {
+      await syncSent({ account, auth: authWithToken(), graph, store, clock: new FakeClock(NOW), logger });
+    }
+    return { store, graph, logs };
+  };
+  const full = (id: string, extra: Partial<GraphMessage> = {}) =>
+    sentMsg({ id, isRead: true, importance: "low", internetMessageId: `<${id}@example.invalid>`, ...extra });
+
+  it("a full payload stores location sentItems and the state fields", async () => {
+    const { store } = await run([[full("s1")]]);
+    expect(await store.getMessage(ID("s1"))).toMatchObject({
+      location: "sentItems",
+      isRead: true,
+      importance: "low",
+      fromMe: true,
+    });
+  });
+
+  it("a partial payload merges instead of replacing", async () => {
+    const { store } = await run([
+      [full("s1")],
+      [{ id: "s1", parentFolderId: "f-sent", categories: ["Done"] } as unknown as GraphMessage],
+    ]);
+    expect(await store.getMessage(ID("s1"))).toMatchObject({
+      categories: ["Done"],
+      body: "reply body",
+      threadId: "conv-1",
+      byOwner: true,
+    });
+  });
+
+  it("removal resolves the location like the inbox (deleteditems -> deletedItems) and logs folder=sentItems", async () => {
+    const { store, logs } = await run(
+      [[full("s1")], [{ id: "s1", "@removed": { reason: "deleted" } } as unknown as GraphMessage]],
+      { byInternetMessageId: { "<s1@example.invalid>": [{ id: "n", parentFolderId: "f-del" }] } },
+    );
+    expect(await store.getMessage(ID("s1"))).toMatchObject({ location: "deletedItems" });
+    expect(logs).toEqual(["outlook sync removals: folder=sentItems removed=1 resolved=1 unresolved=0"]);
+  });
+
+  it("does not run the stub heal (inbox owns it)", async () => {
+    const { store } = await run([[full("s1")]]);
+    expect(store.calls.some((c) => c.method === "listOutlookStubs")).toBe(false);
   });
 });

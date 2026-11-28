@@ -5,6 +5,18 @@ import type { MessageStore } from "../store/message-store.js";
 import type { Message } from "../store/types.js";
 import type { GraphClient, GraphMessage } from "../sources/graph.js";
 import { htmlToText } from "../text/html-to-text.js";
+import type { Logger } from "../logger.js";
+import {
+  applyOutlookDeltaPage,
+  FolderIdCache,
+  fullPayloadState,
+  healOutlookStubs,
+  logRemovals,
+  MAX_LOCATION_LOOKUPS_PER_TICK,
+  newRemovalStats,
+  STUB_HEAL_PER_TICK,
+  type OutlookFolderContext,
+} from "./outlook-mail-state.js";
 import { outlookByOwner, outlookRecipientsFrom } from "./owner-identity.js";
 
 export const DEFAULT_INBOX_DELTA_ENDPOINT =
@@ -18,14 +30,18 @@ export interface SyncInboxDeps {
   readonly clock: Clock;
   readonly deltaEndpoint?: string;
   readonly backfillDays?: number;
+  // Jarvis D. logger: the removed-count line; folderCache: well-known
+  // folder ids, shared across ticks by the scheduler.
+  readonly logger?: Logger;
+  readonly folderCache?: FolderIdCache;
+  readonly maxLocationLookups?: number;
+  readonly stubHealPerTick?: number;
 }
 
 export interface SyncInboxResult {
   readonly added: number;
   readonly removed: number;
 }
-
-const isRemoved = (m: GraphMessage): boolean => m["@removed"] !== undefined;
 
 const toMessage = (
   g: GraphMessage,
@@ -42,6 +58,7 @@ const toMessage = (
     sentAt: g.receivedDateTime ? new Date(g.receivedDateTime) : importedAt,
     importedAt,
     rawJson: JSON.stringify(g),
+    ...fullPayloadState(g, "inbox"),
     ...(recipients !== undefined && { recipients }),
     ...(g.conversationId !== undefined ? { threadId: g.conversationId } : {}),
     ...(g.subject !== null && g.subject !== undefined
@@ -83,30 +100,24 @@ export async function syncInbox(deps: SyncInboxDeps): Promise<SyncInboxResult> {
     url = baseEndpoint;
   }
 
+  const ctx: OutlookFolderContext = {
+    account,
+    graph,
+    store,
+    clock,
+    token: token.token,
+    folder: "inbox",
+    folderCache: deps.folderCache ?? new FolderIdCache(),
+    maxLocationLookups: deps.maxLocationLookups ?? MAX_LOCATION_LOOKUPS_PER_TICK,
+    toMessage: (g, importedAt) => toMessage(g, account.username, importedAt),
+  };
+  const stats = newRemovalStats();
   let added = 0;
-  let removed = 0;
   let finalDeltaLink: string | undefined;
 
   for (;;) {
     const res = await graph.getDelta(url, token.token);
-    const importedAt = clock.now();
-    const toUpsert: Message[] = [];
-    const toDelete: string[] = [];
-    for (const g of res.value) {
-      if (isRemoved(g)) {
-        toDelete.push(`outlook:${account.username}:${g.id}`);
-      } else {
-        toUpsert.push(toMessage(g, account.username, importedAt));
-      }
-    }
-    if (toUpsert.length > 0) {
-      const r = await store.upsertMessages(toUpsert);
-      added += r.added + r.updated;
-    }
-    if (toDelete.length > 0) {
-      const r = await store.deleteMessages(toDelete);
-      removed += r.deleted;
-    }
+    added += await applyOutlookDeltaPage(ctx, res.value, clock.now(), stats);
     if (res["@odata.nextLink"]) {
       url = res["@odata.nextLink"];
       continue;
@@ -114,6 +125,8 @@ export async function syncInbox(deps: SyncInboxDeps): Promise<SyncInboxResult> {
     finalDeltaLink = res["@odata.deltaLink"];
     break;
   }
+  logRemovals(deps.logger, "inbox", stats);
+  await healOutlookStubs(ctx, deps.stubHealPerTick ?? STUB_HEAL_PER_TICK, deps.logger);
 
   await store.setSyncState({
     account: account.username,
@@ -122,5 +135,5 @@ export async function syncInbox(deps: SyncInboxDeps): Promise<SyncInboxResult> {
     lastSyncAt: clock.now(),
   });
 
-  return { added, removed };
+  return { added, removed: stats.removed };
 }

@@ -19,6 +19,8 @@ import type { VivaClient } from "../sources/viva.js";
 import { syncCalendarEvents } from "./sync-calendar.js";
 import { syncInbox } from "./sync-inbox.js";
 import { syncSent } from "./sync-sent.js";
+import { FolderIdCache } from "./outlook-mail-state.js";
+import type { Logger } from "../logger.js";
 import { syncTeams } from "./sync-teams.js";
 import { syncTeamsChannels } from "./sync-teams-channels.js";
 import { syncTranscripts } from "./sync-transcripts.js";
@@ -67,11 +69,15 @@ export interface SyncSchedulerDeps {
   readonly onSkip?: () => void;
   readonly onTickComplete?: (summary: TickSummary) => void;
   readonly backfillDays?: number;
+  // Jarvis D: removed-count and stub-heal lines from the Outlook syncs.
+  readonly logger?: Logger;
 }
 
 export class SyncScheduler {
   private handle: TimerHandle | null = null;
   private isRunning = false;
+  // Jarvis D: well-known Outlook folder ids, resolved once per process.
+  private readonly folderCache = new FolderIdCache();
 
   constructor(private readonly deps: SyncSchedulerDeps) {}
 
@@ -100,6 +106,8 @@ export class SyncScheduler {
             graph: this.deps.graph,
             store: this.deps.store,
             clock: this.deps.clock,
+            folderCache: this.folderCache,
+            ...(this.deps.logger !== undefined && { logger: this.deps.logger }),
             ...(this.deps.backfillDays !== undefined && {
               backfillDays: this.deps.backfillDays,
             }),
@@ -129,6 +137,8 @@ export class SyncScheduler {
             graph: this.deps.graph,
             store: this.deps.store,
             clock: this.deps.clock,
+            folderCache: this.folderCache,
+            ...(this.deps.logger !== undefined && { logger: this.deps.logger }),
             ...(this.deps.backfillDays !== undefined && {
               backfillDays: this.deps.backfillDays,
             }),
