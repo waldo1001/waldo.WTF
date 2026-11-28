@@ -1,4 +1,4 @@
-import type { TeamsMention } from "./teams.js";
+import type { TeamsApplication, TeamsMention } from "./teams.js";
 
 export interface TeamsChannelMessageBody {
   readonly contentType?: "text" | "html";
@@ -17,7 +17,11 @@ export interface TeamsChannelMessage {
   readonly lastModifiedDateTime?: string;
   readonly messageType?: string;
   readonly replyToId?: string | null;
-  readonly from?: { readonly user?: TeamsChannelUser } | null;
+  readonly from?: {
+    readonly user?: TeamsChannelUser | null;
+    readonly application?: TeamsApplication | null;
+  } | null;
+  readonly eventDetail?: unknown;
   readonly body?: TeamsChannelMessageBody;
   readonly mentions?: readonly TeamsMention[];
   readonly deletedDateTime?: string | null;

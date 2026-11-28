@@ -20,6 +20,7 @@ import {
   type TeamsChannelClient,
   type TeamsChannelMessage,
 } from "../sources/teams-channel.js";
+import { ownerObjectIdFrom, teamsByOwner, teamsSenderFrom } from "./owner-identity.js";
 
 export interface SyncTeamsChannelsDeps {
   readonly account: Account;
@@ -116,8 +117,11 @@ function channelMessageToMessage(
   sub: TeamsChannelSubscription,
   rootSnippet: string | undefined,
   importedAt: Date,
+  ownerObjectId: string | undefined,
 ): Message {
-  const user = m.from?.user;
+  const user = m.from?.user ?? undefined;
+  const sender = teamsSenderFrom(m);
+  const byOwner = teamsByOwner(sender, ownerObjectId);
   const body = m.body;
   const mentions = extractMentions(m.mentions);
   const rootId = m.replyToId ?? m.id;
@@ -136,9 +140,15 @@ function channelMessageToMessage(
     threadId,
     ...(threadName !== undefined && { threadName }),
     ...(user?.displayName !== undefined && { senderName: user.displayName }),
+    ...(user?.displayName === undefined &&
+      sender.senderName !== undefined && { senderName: sender.senderName }),
     ...(user?.userPrincipalName !== undefined && {
       senderEmail: user.userPrincipalName,
     }),
+    ...(sender.senderType !== undefined && { senderType: sender.senderType }),
+    ...(sender.senderId !== undefined && { senderId: sender.senderId }),
+    ...(byOwner !== undefined && { byOwner }),
+    ...(byOwner === true && { fromMe: true }),
     ...(body?.contentType === "text" &&
       body.content !== undefined && { body: body.content }),
     ...(body?.contentType === "html" &&
@@ -258,7 +268,13 @@ async function syncOneSubscription(deps: {
     const flat = flattenPage(page.value, logger, sub.teamId, sub.channelId);
     if (flat.length > 0) {
       const messages: Message[] = flat.map((f) =>
-        channelMessageToMessage(f.message, sub, f.rootSnippet, importedAt),
+        channelMessageToMessage(
+          f.message,
+          sub,
+          f.rootSnippet,
+          importedAt,
+          ownerObjectIdFrom(account),
+        ),
       );
       const r = await store.upsertMessages(messages);
       added += r.added + r.updated;
@@ -294,6 +310,16 @@ export async function syncTeamsChannels(
   const enabled = await subs.listEnabledForAccount(account.username);
   if (enabled.length === 0) {
     return { added: 0, removed: 0, perSubscription: [] };
+  }
+
+  const ownerObjectId = ownerObjectIdFrom(account);
+  if (ownerObjectId !== undefined) {
+    await store.setAccountOwnerObjectId(account.username, ownerObjectId);
+    await store.markTeamsOwner({
+      account: account.username,
+      source: "teams-channel",
+      ownerSenderId: ownerObjectId,
+    });
   }
 
   const tokenCache = new Map<string, AccessToken | Error>();

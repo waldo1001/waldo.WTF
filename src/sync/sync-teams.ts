@@ -11,6 +11,7 @@ import {
   type TeamsMention,
   type TeamsMessage,
 } from "../sources/teams.js";
+import { ownerObjectIdFrom, teamsByOwner, teamsSenderFrom } from "./owner-identity.js";
 
 export interface SyncTeamsDeps {
   readonly account: Account;
@@ -58,8 +59,11 @@ const toMessage = (
   chat: TeamsChat,
   accountUsername: string,
   importedAt: Date,
+  ownerObjectId: string | undefined,
 ): Message => {
-  const user = t.from?.user;
+  const user = t.from?.user ?? undefined;
+  const sender = teamsSenderFrom(t);
+  const byOwner = teamsByOwner(sender, ownerObjectId);
   const body = t.body;
   const mentions = extractMentions(t.mentions);
   const chatType = chatTypeFromChat(chat);
@@ -77,9 +81,15 @@ const toMessage = (
     ...(threadName !== undefined &&
       threadName !== null && { threadName }),
     ...(user?.displayName !== undefined && { senderName: user.displayName }),
+    ...(user?.displayName === undefined &&
+      sender.senderName !== undefined && { senderName: sender.senderName }),
     ...(user?.userPrincipalName !== undefined && {
       senderEmail: user.userPrincipalName,
     }),
+    ...(sender.senderType !== undefined && { senderType: sender.senderType }),
+    ...(sender.senderId !== undefined && { senderId: sender.senderId }),
+    ...(byOwner !== undefined && { byOwner }),
+    ...(byOwner === true && { fromMe: true }),
     ...(body?.contentType === "text" &&
       body.content !== undefined && { body: body.content }),
     ...(body?.contentType === "html" &&
@@ -143,7 +153,9 @@ async function syncOneChat(deps: {
     const toUpsert: Message[] = [];
     for (const t of page.value) {
       if (t["@removed"] !== undefined) continue;
-      toUpsert.push(toMessage(t, chat, account.username, importedAt));
+      toUpsert.push(
+        toMessage(t, chat, account.username, importedAt, ownerObjectIdFrom(account)),
+      );
       const ts = messageTimestamp(t);
       if (highWater === undefined || ts > highWater) highWater = ts;
     }
@@ -170,6 +182,18 @@ export async function syncTeams(deps: SyncTeamsDeps): Promise<SyncTeamsResult> {
       : undefined;
 
   const chats = await listAllChats(teams, token.token);
+
+  // Owner identity first: persist the owner object id (read-time owner checks)
+  // and resolve rows synced before the owner id was known.
+  const ownerObjectId = ownerObjectIdFrom(account);
+  if (ownerObjectId !== undefined) {
+    await store.setAccountOwnerObjectId(account.username, ownerObjectId);
+    await store.markTeamsOwner({
+      account: account.username,
+      source: "teams",
+      ownerSenderId: ownerObjectId,
+    });
+  }
 
   let added = 0;
   for (const chat of chats) {

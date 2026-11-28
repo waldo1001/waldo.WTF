@@ -1239,3 +1239,88 @@ describe("syncTeamsChannels", () => {
     expect(call.authority).toBe(teamsAuthorityFor(account.tenantId));
   });
 });
+
+describe("syncTeamsChannels sender identity + owner flag (Jarvis A)", () => {
+  const OWNER = "00000000-0000-0000-0000-00000000000a";
+  const OTHER = "00000000-0000-0000-0000-00000000000b";
+  const TENANT = "00000000-0000-0000-0000-0000000000f1";
+  const ownerAccount: Account = {
+    username: "owner@example.invalid",
+    homeAccountId: `${OWNER}.${TENANT}`,
+    tenantId: TENANT,
+  };
+  const ownerAuth = () =>
+    new FakeAuthClient({
+      accounts: [ownerAccount],
+      tokens: new Map<string, AccessToken | Error>([
+        [
+          `${ownerAccount.homeAccountId}|${teamsAuthorityFor(ownerAccount.tenantId)}`,
+          { token: TOKEN, expiresOn: new Date("2026-04-30"), account: ownerAccount },
+        ],
+      ]),
+    });
+
+  const run = async (messages: TeamsChannelMessage[], store = new InMemoryMessageStore()) => {
+    await store.upsertAccount({
+      username: ownerAccount.username,
+      tenantId: TENANT,
+      addedAt: new Date(0),
+    });
+    const subs = new InMemoryTeamsChannelSubscriptionStore();
+    await subs.subscribe({ account: ownerAccount.username, teamId: "team-1", channelId: "chan-1" });
+    const client = new FakeTeamsChannelClient({
+      steps: [
+        { kind: "getChannelMessagesDeltaOk", response: page(messages, { deltaLink: "d-1" }) },
+      ],
+    });
+    await syncTeamsChannels({
+      account: ownerAccount,
+      auth: ownerAuth(),
+      client,
+      store,
+      subs,
+      clock: new FakeClock(new Date("2026-04-21T12:00:00Z")),
+    });
+    const all = (
+      await store.getRecentMessages({ since: new Date(0), limit: 50, includeMuted: true })
+    ).messages;
+    return { store, byNative: (id: string) => all.find((m) => m.nativeId === id) };
+  };
+
+  it("sync-teams-channels maps users, applications and owner rows; fromMe mirrors byOwner", async () => {
+    const { byNative } = await run([
+      makeMsg({ id: "mine", from: { user: { id: OWNER, displayName: "Owner Example" } } }),
+      makeMsg({ id: "theirs", from: { user: { id: OTHER, displayName: "Bob Example" } } }),
+      makeMsg({ id: "bot", from: { application: { id: "app-1", displayName: "Build Bot" } } }),
+    ]);
+    expect(byNative("mine")).toMatchObject({ senderType: "user", senderId: OWNER, byOwner: true, fromMe: true });
+    expect(byNative("theirs")).toMatchObject({ senderType: "user", senderId: OTHER, byOwner: false });
+    expect(byNative("theirs")?.fromMe).toBeUndefined();
+    expect(byNative("bot")).toMatchObject({
+      senderType: "application",
+      senderId: "app-1",
+      senderName: "Build Bot",
+      byOwner: false,
+    });
+  });
+
+  it("sync-teams-channels maps from:null without eventDetail to no senderType and no byOwner", async () => {
+    // makeMsg replaces a null from with its default user, so null it afterwards.
+    const { byNative } = await run([{ ...makeMsg({ id: "gone" }), from: null }]);
+    expect(byNative("gone")).toBeDefined();
+    expect(byNative("gone")?.senderType).toBeUndefined();
+    expect(byNative("gone")?.byOwner).toBeUndefined();
+  });
+
+  it("sync-teams-channels stores the owner id and calls markTeamsOwner once per run for teams-channel", async () => {
+    const store = new InMemoryMessageStore();
+    await run([], store);
+    expect(await store.getAccountOwnerObjectId(ownerAccount.username)).toBe(OWNER);
+    expect(store.calls.filter((c) => c.method === "markTeamsOwner")).toEqual([
+      {
+        method: "markTeamsOwner",
+        opts: { account: ownerAccount.username, source: "teams-channel", ownerSenderId: OWNER },
+      },
+    ]);
+  });
+});

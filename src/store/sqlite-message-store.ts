@@ -711,8 +711,8 @@ export class SqliteMessageStore implements MessageStore {
     const r = this.db
       .prepare(
         `UPDATE messages
-         SET sent_by_owner = (sender_id = @owner),
-             from_me = (sender_id = @owner)
+         SET sent_by_owner = (lower(sender_id) = lower(@owner)),
+             from_me = (lower(sender_id) = lower(@owner))
          WHERE account = @account AND source = @source
            AND sender_type = 'user' AND sender_id IS NOT NULL
            AND sent_by_owner IS NULL`,

@@ -240,7 +240,7 @@ export class InMemoryMessageStore implements MessageStore {
       ) {
         continue;
       }
-      const mine = m.senderId === opts.ownerSenderId;
+      const mine = m.senderId.toLowerCase() === opts.ownerSenderId.toLowerCase();
       const { fromMe: _drop, ...rest } = m;
       this.messages.set(m.id, { ...rest, byOwner: mine, ...(mine && { fromMe: true }) });
       changed++;

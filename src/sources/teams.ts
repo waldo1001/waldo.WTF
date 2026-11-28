@@ -4,6 +4,12 @@ export interface TeamsUser {
   readonly userPrincipalName?: string;
 }
 
+export interface TeamsApplication {
+  readonly id?: string;
+  readonly displayName?: string;
+  readonly applicationIdentityType?: string;
+}
+
 export interface TeamsMentionedEntity {
   readonly user?: TeamsUser;
 }
@@ -25,7 +31,12 @@ export interface TeamsMessage {
   readonly chatId?: string;
   readonly messageType?: string;
   readonly replyToId?: string | null;
-  readonly from?: { readonly user?: TeamsUser } | null;
+  readonly from?: {
+    readonly user?: TeamsUser | null;
+    readonly application?: TeamsApplication | null;
+  } | null;
+  // Present (non-null) only on system event messages.
+  readonly eventDetail?: unknown;
   readonly body?: {
     readonly contentType?: "text" | "html";
     readonly content?: string;

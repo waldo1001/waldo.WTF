@@ -396,3 +396,138 @@ describe("syncTeams (polling)", () => {
     expect(upserted).toHaveLength(0);
   });
 });
+
+describe("syncTeams sender identity + owner flag (Jarvis A)", () => {
+  const OWNER = "00000000-0000-0000-0000-00000000000a";
+  const OTHER = "00000000-0000-0000-0000-00000000000b";
+  const TENANT = "00000000-0000-0000-0000-0000000000f1";
+  const ownerAccount: Account = {
+    username: "owner@example.invalid",
+    homeAccountId: `${OWNER}.${TENANT}`,
+    tenantId: TENANT,
+  };
+  const ownerAuth = () =>
+    new FakeAuthClient({
+      accounts: [ownerAccount],
+      tokens: new Map([
+        [ownerAccount.homeAccountId, { ...accessToken, account: ownerAccount }],
+      ]),
+    });
+
+  const run = async (
+    messages: TeamsMessage[],
+    opts: { account?: Account; auth?: FakeAuthClient; store?: InMemoryMessageStore } = {},
+  ) => {
+    const store = opts.store ?? new InMemoryMessageStore();
+    const acct = opts.account ?? ownerAccount;
+    await store.upsertAccount({ username: acct.username, tenantId: acct.tenantId, addedAt: new Date(0) });
+    const teams = new FakeTeamsClient({
+      steps: [
+        { kind: "listChatsOk", response: chatsPage([chat("chat-1")]) },
+        { kind: "getChatMessagesOk", response: msgsPage(messages) },
+      ],
+    });
+    await syncTeams({
+      account: acct,
+      auth: opts.auth ?? ownerAuth(),
+      teams,
+      store,
+      clock: new FakeClock(new Date("2026-04-13T12:00:00Z")),
+    });
+    const all = (
+      await store.getRecentMessages({ since: new Date(0), limit: 50, includeMuted: true })
+    ).messages;
+    const byNative = (id: string) => all.find((m) => m.nativeId === id);
+    return { store, byNative };
+  };
+
+  it("sync-teams maps from.user.id -> senderId, senderType user, byOwner true for owner, false for others, fromMe mirrors", async () => {
+    const { byNative } = await run([
+      makeTeamsMsg({ id: "mine", from: { user: { id: OWNER, displayName: "Owner Example" } } }),
+      makeTeamsMsg({ id: "theirs", from: { user: { id: OTHER, displayName: "Bob Example" } } }),
+    ]);
+    expect(byNative("mine")).toMatchObject({
+      senderId: OWNER,
+      senderType: "user",
+      byOwner: true,
+      fromMe: true,
+      senderName: "Owner Example",
+    });
+    expect(byNative("theirs")).toMatchObject({ senderId: OTHER, senderType: "user", byOwner: false });
+    expect(byNative("theirs")?.fromMe).toBeUndefined();
+  });
+
+  it("sync-teams maps from.application -> senderType application, senderName from displayName, byOwner false", async () => {
+    const { byNative } = await run([
+      makeTeamsMsg({ id: "bot", from: { application: { id: "app-1", displayName: "Build Bot" } } }),
+    ]);
+    expect(byNative("bot")).toMatchObject({
+      senderType: "application",
+      senderId: "app-1",
+      senderName: "Build Bot",
+      byOwner: false,
+    });
+  });
+
+  it("sync-teams maps a row with eventDetail -> senderType system, no senderId, byOwner false", async () => {
+    const { byNative } = await run([
+      makeTeamsMsg({
+        id: "sys",
+        messageType: "unknownFutureValue",
+        from: null,
+        eventDetail: { "@odata.type": "#microsoft.graph.callEndedEventMessageDetail" },
+      }),
+    ]);
+    const sys = byNative("sys");
+    expect(sys).toMatchObject({ senderType: "system", byOwner: false });
+    expect(sys?.senderId).toBeUndefined();
+    expect(sys?.senderName).toBeUndefined();
+  });
+
+  it("sync-teams maps from:null without eventDetail (deleted) -> no senderType, no byOwner", async () => {
+    const { byNative } = await run([makeTeamsMsg({ id: "gone", from: null })]);
+    const gone = byNative("gone");
+    expect(gone).toBeDefined();
+    expect(gone?.senderType).toBeUndefined();
+    expect(gone?.byOwner).toBeUndefined();
+  });
+
+  it("sync-teams leaves byOwner absent when owner id cannot be derived (never name-matched)", async () => {
+    // The default fixture account has a non-GUID homeAccountId.
+    const { byNative, store } = await run(
+      [makeTeamsMsg({ id: "u", from: { user: { id: OTHER, displayName: "alice@example.invalid" } } })],
+      { account, auth: authWithToken() },
+    );
+    expect(byNative("u")).toMatchObject({ senderType: "user", senderId: OTHER });
+    expect(byNative("u")?.byOwner).toBeUndefined();
+    expect(await store.getAccountOwnerObjectId(account.username)).toBeUndefined();
+  });
+
+  it("sync-teams stores the derived owner id on the account, then calls markTeamsOwner once per run with it", async () => {
+    const store = new InMemoryMessageStore();
+    // A row synced before this change: identity known, owner flag unknown.
+    await store.upsertMessages([
+      {
+        id: "teams:owner@example.invalid:old",
+        source: "teams",
+        account: ownerAccount.username,
+        nativeId: "old",
+        threadId: "chat-1",
+        sentAt: new Date("2026-04-01T10:00:00Z"),
+        importedAt: new Date("2026-04-01T10:00:00Z"),
+        senderId: OWNER,
+        senderType: "user",
+      },
+    ]);
+    const { byNative } = await run([], { store });
+    expect(await store.getAccountOwnerObjectId(ownerAccount.username)).toBe(OWNER);
+    const marks = store.calls.filter((c) => c.method === "markTeamsOwner");
+    expect(marks).toEqual([
+      {
+        method: "markTeamsOwner",
+        opts: { account: ownerAccount.username, source: "teams", ownerSenderId: OWNER },
+      },
+    ]);
+    expect(byNative("old")).toMatchObject({ byOwner: true, fromMe: true });
+  });
+});
