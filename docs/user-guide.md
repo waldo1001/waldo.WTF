@@ -55,7 +55,7 @@ accounts?"* (`kinds: ["message"]`) or *"Which mails from today am I
 still on the hook for?"* — Claude reads `replied=false` rows to build
 the last answer.
 
-### `search(query?, sender_email?, sender_name?, by_owner?, recipient_email?, after?, before?, limit?, include_body?, kinds?, exclude_system_events?, include_removed?)`
+### `search(query?, sender_email?, sender_name?, by_owner?, recipient_email?, after?, before?, limit?, include_body?, include_new_part?, kinds?, exclude_system_events?, include_removed?)`
 
 Full-text search via SQLite FTS5 over `thread_name`, `sender_name`,
 `body`, plus optional structured filters on the stored From header and
@@ -110,7 +110,7 @@ Typical prompts:
 - *"Did I mail Alice about it after Tuesday?"* →
   `by_owner: true`, `recipient_email: "<her address>"`, `after: "<iso>"`.
 
-### `get_thread(thread_id, limit?, include_body?, from_start?, before?, after?, around_time?, around_message_id?, exclude_system_events?, include_removed?)`
+### `get_thread(thread_id, limit?, include_body?, include_new_part?, from_start?, before?, after?, around_time?, around_message_id?, exclude_system_events?, include_removed?)`
 
 Pull a conversation given a `thread_id` returned by one of the other
 tools. Used to get back-and-forth context. Resolves by the stored
@@ -259,6 +259,40 @@ its state is frozen at the moment it left. Defaults:
 
 Typical prompt: *"Which flagged mails from last week did I not complete yet?"*
 -> `search` / `get_recent_activity` and look at `flagStatus`.
+
+### Only the new part of a mail (`include_new_part`)
+
+Since 2026-11-28 `get_thread` and `search` accept `include_new_part: true`
+(default false). Each **Outlook** message then also carries what its sender
+wrote in that message, without the quoted earlier mails and without a
+recognised signature block. `body` is unchanged (always the full text, quotes
+included); `include_new_part` works with or without `include_body` and shares
+its per-call budget (`bodyBudgetExhausted: true` when it runs out).
+
+| Field | Shape | Absent means |
+|---|---|---|
+| `newPart` | string | Not requested, not an Outlook message (not computed: use `body`), no body stored, or budget exhausted. Never "empty reply". |
+| `newPartStatus` | `"stripped"` / `"no_quote_found"` / `"undetermined"` | Same as `newPart`. |
+| `newPartTruncated` | `true` | Not truncated (same 50 000-char cap as `body`). |
+| `newPartSignatureStripped` | `true` | No signature block recognised; `newPart` may still end in a signature or sign-off. |
+
+- `stripped`: a quoted chain was found and cut off.
+- `no_quote_found`: nothing quoted was recognised; `newPart` is the full body
+  (minus a recognised signature). Normal for an original mail.
+- `undetermined`: the new part could not be determined (for example a forward
+  with nothing typed above it); `newPart` is the full body. In doubt you always
+  get the full text, never less.
+
+Recognised quote markers: new Outlook / OWA / Outlook mobile, classic Outlook
+desktop, Outlook for Mac, Gmail and Apple Mail, plus reply header blocks in
+English, Dutch, French and German (`From:` / `Van:` / `De :` / `Von:` followed
+by a date line) and "On ... wrote:" lines. Removed (archived) mail has no HTML;
+for it only the header-block rules apply. Measured on the live lake: about 98%
+of human replies come out `stripped`, and the new part is about a tenth of the
+full body.
+
+Typical prompt: *"What did I answer in the reminder thread last week?"* ->
+`get_thread` with `include_new_part: true`, read `newPart` of the owner's message.
 
 ### `find_events(from?, to?, accounts?, subject_contains?, attendee?, order?, limit?, include_muted?)`
 
