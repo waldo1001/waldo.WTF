@@ -415,3 +415,37 @@ content):
 
 Resolved by reconciliation: migration number (23); `counterpart` deferred, not a B question;
 `before` exclusive / `after` inclusive kept, matching `search`.
+
+## 11. Implementation notes and deviations (build, 2026-11-28)
+
+Built on `jarvis/B-thread-navigation`, rebased onto main 7822d38 (item A, v22).
+
+- **Migration 23** (`THREAD_NAVIGATION_MIGRATION`), on top of A's v22. The
+  `subject_key` column is appended after A's columns in the upsert SQL. Test 37b
+  proves the backfill does not rewrite FTS thanks to A's narrowed `messages_au`
+  (with the old trigger the same backfill causes 9x the writes).
+- **Missing-start tolerance is 5 minutes, not 60 s** (3.3). The root FILETIME is
+  the sender's client time and our `sentAt` is `receivedDateTime`; delivery delay
+  and clock skew exceed 60 s. In addition, a row whose own conversationIndex has
+  depth 0 (it started the conversation) is never flagged.
+- **conversationStartedAt precision** is whole seconds after truncation: the
+  header keeps the top 40 bits of the FILETIME, so it can be up to ~1.7 s early.
+- **Extra store methods** beyond 3.x: `getMessage(id)` (anchor lookup for both
+  tools) and `getThreadStats(threadId)` (anchor `threadMessageCount` and the
+  missing-start check). `store.getThread` is unchanged (used by `get_event`).
+- **`get_thread` now reads through `getThreadWindow` for every call**, including
+  the default. Two pre-existing handler tests that asserted the internal
+  `getThread` call were retargeted to `getThreadWindow`; no response-shape test
+  changed. New queries use `SELECT *` so A's (and later D's) columns reach
+  `fromRow` without editing them; a test pins byOwner, recipients and sender
+  identity on windowed calls.
+- **`byOwnerCount`** counts `sent_by_owner = 1` (contract sheet); omitted when 0.
+- **Migration recipe added**: [thread-navigation](../migrations/thread-navigation.md)
+  (not in the original file list; follows A's convention for automatic
+  migrations).
+- **Not changed**: `search.ts` (A owns it). `get-thread.ts` carries its own ISO
+  parser identical to search's; merge them in a later refactor.
+- **For D**: D's merge-not-replace upsert must keep `subject_key` (recompute from
+  the merged `thread_name`), and `find_related` should be checked against D's
+  tombstones at D's rebase (reconciliation sheet).
+
