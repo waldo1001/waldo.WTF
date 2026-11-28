@@ -1,4 +1,7 @@
 import Database from "better-sqlite3";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { SqliteMessageStore } from "./sqlite-message-store.js";
 import type { Message } from "./types.js";
@@ -121,4 +124,29 @@ describe("backfillTeamsContent", () => {
     expect(body("t-null")).toBeNull();
     expect(body("t-empty")).toBe("");
   });
+
+  it("skips a row with an unparseable payload and no body_html", async () => {
+    const { db, store, body } = await setup();
+    await store.upsertMessages([row("t-void", { rawJson: "{oops" })]);
+    const r = backfillTeamsContent({ db });
+    expect(body("t-void")).toBeNull();
+    expect(r).toEqual({ scanned: 7, updated: 4, fallbacks: 1 });
+  });
+
+  it("dry-run writes nothing at all (works on a read-only connection)", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "wtf-c-backfill-"));
+    const file = `${dir}/lake.db`;
+    const rw = new Database(file);
+    const store = new SqliteMessageStore(rw);
+    await store.upsertMessages([
+      row("t1", { bodyHtml: "<p>a</p>", rawJson: JSON.stringify({ body: { contentType: "html", content: "<p>a</p>" } }) }),
+    ]);
+    rw.exec("UPDATE messages SET body = NULL");
+    rw.close();
+    const ro = new Database(file, { readonly: true });
+    expect(backfillTeamsContent({ db: ro, dryRun: true })).toEqual({ scanned: 1, updated: 1, fallbacks: 0 });
+    ro.close();
+    await rm(dir, { recursive: true, force: true });
+  });
 });
+

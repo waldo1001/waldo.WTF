@@ -108,7 +108,7 @@ describe("projectTeamsContent", () => {
     const plain = teams("t1", { body: { contentType: "text", content: "x" } });
     const store = await seededStore([plain]);
     store.calls.length = 0;
-    await loadTeamsContentContext(store, [plain]);
+    await loadTeamsContentContext(store, [plain, teams("t0", { reactions: [] })]);
     expect(store.calls).toEqual([]);
     const liked = teams("t2", { reactions: [reaction(OTHER)] }, { threadId: "chat-9" });
     const other = teams("t3", { reactions: [reaction(OTHER)] }, { threadId: undefined } as never);
@@ -151,5 +151,7 @@ describe("descriptions", () => {
       expect(d).toContain(needle);
     }
     expect(EXCLUDE_SYSTEM_EVENTS_DESCRIPTION).toContain("Default false");
+    expect(d.startsWith("Teams content (")).toBe(true);
+    expect(d.split("\n")).toHaveLength(5);
   });
 });

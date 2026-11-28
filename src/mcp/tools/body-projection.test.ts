@@ -92,3 +92,13 @@ describe("plainText / snippetOf (Jarvis C)", () => {
   });
 });
 
+describe("plainText source routing (mutation kills)", () => {
+  const rawJson = JSON.stringify({ body: { contentType: "html", content: '<p>x</p><img src="y">' } });
+  it("teams-channel rows use the Teams converter", () => {
+    expect(plainText(mk({ source: "teams-channel", bodyHtml: '<p>x</p><img src="y">', rawJson }))).toBe("x\n[image]");
+  });
+  it("non-Teams rows never use the Teams converter, even with a Teams-shaped payload", () => {
+    expect(plainText(mk({ source: "outlook", bodyHtml: '<p>x</p><img src="y">', rawJson }))).toBe("x");
+  });
+});
+

@@ -199,7 +199,7 @@ describe("teamsAttachments", () => {
         ],
       },
     );
-    expect(teamsAttachments(p)).toEqual([
+    expect(teamsAttachments(p)).toStrictEqual([
       { kind: "image" },
       { kind: "file", name: "Offer.pdf", contentType: "reference" },
       { kind: "card", contentType: "application/vnd.microsoft.card.adaptive" },
@@ -215,7 +215,7 @@ describe("teamsAttachments", () => {
           { contentType: "reference", name: "No id.txt" },
         ],
       }),
-    ).toEqual([
+    ).toStrictEqual([
       { kind: "other" },
       { kind: "tab", name: "T", contentType: "tabReference" },
       { kind: "file", name: "No id.txt", contentType: "reference" },
@@ -229,7 +229,7 @@ describe("teamsAttachments", () => {
           attachments: [fileAtt],
         }),
       ),
-    ).toEqual([{ kind: "file", name: "Offer.pdf", contentType: "reference" }]);
+    ).toStrictEqual([{ kind: "file", name: "Offer.pdf", contentType: "reference" }]);
   });
 
   it("returns undefined when there are no attachments and no inline images", () => {
@@ -322,3 +322,27 @@ describe("teamsReactions", () => {
     expect(teamsReactions({ reactions: [null] as never }, {})).toBeUndefined();
   });
 });
+
+describe("teams-content edge cases (mutation kills)", () => {
+  it("an attachment without an id is never resolved by an id-less <attachment> tag", () => {
+    const p = html("<attachment></attachment>", {
+      attachments: [{ contentType: "reference", name: "Loose.txt" }],
+    });
+    expect(teamsBodyText(p)).toBe("[attachment]\n[file: Loose.txt]");
+    expect(teamsAttachments(p)).toStrictEqual([
+      { kind: "file", name: "Loose.txt", contentType: "reference" },
+    ]);
+  });
+
+  it("ignores non-array attachments and reactions", () => {
+    const p = { body: { contentType: "text", content: "t" }, attachments: "x", reactions: { a: 1 } } as never;
+    expect(teamsBodyText(p)).toBe("t");
+    expect(teamsAttachments(p)).toBeUndefined();
+    expect(teamsReactions(p, {})).toBeUndefined();
+  });
+
+  it("a payload without body but with attachments is just the markers", () => {
+    expect(teamsBodyText({ attachments: [fileAtt] })).toBe("[file: Offer.pdf]");
+  });
+});
+

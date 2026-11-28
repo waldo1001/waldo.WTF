@@ -420,3 +420,25 @@ Built on main 939447b (schema 23, A and B merged). Deviations from sections 4-8:
    (`projectTeamsContent(m, ctx)` + `TEAMS_CONTENT_FIELDS_DESCRIPTION`), mirroring A's
    `identity-projection.ts`. The two snippet helpers move to one `plainText(m)` in
    `body-projection.ts`. The sync mappers only gain the `body` line.
+
+### Build results (2026-11-28)
+
+- Full suite 2245 tests green (baseline 2137); typecheck unchanged (12 pre-existing errors,
+  none in touched files); lint clean.
+- Addition found on the live-lake copy: one HTML message consisting only of a `<video>`
+  became empty text. Inline video now renders as `[video]` and lists as
+  `attachments: [{kind: "other"}]` (no new kind, contract kept).
+- Stryker, scoped to C's lines: 93.14% (501 killed, 1 timeout, 36 survived). Equivalent
+  survivors justified:
+  - `teams-content-projection.ts:67/87` - storing / passing an undefined owner id is
+    indistinguishable from not storing it (`byOwner` is omitted either way).
+  - `sqlite-message-store.ts:923` - `thread_id IN ()` returns no rows, same as the early return.
+  - `teams-content.ts` parse guards (`raw === undefined`, catch body, `body?.`, `else if
+    (content !== undefined)`) - every mutated path still yields `undefined`.
+  - `backfill-teams-content.ts:82` (`rows.length < chunkSize` break) - the next query
+    returns 0 rows and the loop ends anyway; the optimize statement content is not observable.
+  - `body-projection.ts` length boundaries (`>` vs `>=`, `slice` when shorter) give identical
+    output; pre-existing budget logic, unchanged.
+  - `html-to-text.ts:5-10` survivors are pre-existing tag-set constants, not C code.
+- Backfill timing on a read-only copy of the live lake (34712 Teams rows): 1.5 s, 18231 rows
+  updated, 0 fallbacks; 30-day Teams body NULL 1253 -> 0; FTS integrity-check OK.
