@@ -2,10 +2,11 @@ import type { Database } from "better-sqlite3";
 import { hashToken } from "../auth/oauth/token-hash.js";
 import { subjectKey } from "../text/subject-key.js";
 
-export const CURRENT_SCHEMA_VERSION = 23;
+export const CURRENT_SCHEMA_VERSION = 24;
 
 // Jarvis B (thread navigation), on top of item A's v22.
 export const THREAD_NAVIGATION_MIGRATION = 23;
+export const MAIL_STATE_MIGRATION = 24;
 
 const MIGRATION_1 = `
 CREATE TABLE IF NOT EXISTS messages (
@@ -644,6 +645,75 @@ function migrateThreadNavigation(db: Database): void {
   }
 }
 
+// v24 (Jarvis D, plan docs/plans/jarvis-D-mail-state.md): Outlook mail state.
+// - flag_status / importance / categories_json: from the Graph payload;
+//   NULL = unknown (is_read already exists since v1 and is now written).
+// - location: 'inbox' | 'sentItems' for rows in a synced folder; the
+//   tombstone values ('archive', 'deletedItems', 'junk', 'otherFolder',
+//   'deleted', 'removed') are written by the sync when a mail leaves.
+//   NULL = not an Outlook row (or no payload to tell).
+// - location_changed_at: when the lake saw the mail leave.
+// - internet_message_id: write-only lookup key for "where did it go"
+//   (Graph ids are mutable across folder moves).
+// The backfill relies on A's v22 narrowed messages_au: none of these
+// columns is in FTS, so 33k updated rows cause no reindex.
+// Location backfill: before D every Outlook row sat in Inbox or Sent Items.
+// Since A, from_me = 1 also marks owner-sent mail in the Inbox, so the Inbox
+// folder is taken per account as the parentFolderId of its from_me = 0 rows.
+// Idempotent: only rows with location IS NULL are backfilled, so rewind
+// tests and re-runs never touch tombstones.
+const MIGRATION_24_BACKFILL = `
+CREATE TEMP TABLE IF NOT EXISTS _d24_inbox_folder AS
+  SELECT account, json_extract(raw_json, '$.parentFolderId') AS folder_id, COUNT(*) AS n
+  FROM messages
+  WHERE source = 'outlook' AND from_me = 0 AND json_valid(raw_json)
+    AND json_extract(raw_json, '$.parentFolderId') IS NOT NULL
+  GROUP BY account, folder_id;
+
+UPDATE messages SET
+  is_read = json_extract(raw_json, '$.isRead'),
+  flag_status = json_extract(raw_json, '$.flag.flagStatus'),
+  importance = json_extract(raw_json, '$.importance'),
+  categories_json = CASE WHEN json_type(raw_json, '$.categories') = 'array'
+    THEN json_extract(raw_json, '$.categories') END,
+  internet_message_id = json_extract(raw_json, '$.internetMessageId'),
+  location = CASE WHEN json_extract(raw_json, '$.parentFolderId') = (
+      SELECT f.folder_id FROM _d24_inbox_folder f
+      WHERE f.account = messages.account
+      ORDER BY f.n DESC, f.folder_id LIMIT 1)
+    THEN 'inbox' ELSE 'sentItems' END
+WHERE source = 'outlook'
+  AND location IS NULL
+  AND (CASE WHEN json_valid(raw_json)
+         THEN json_extract(raw_json, '$.parentFolderId') END) IS NOT NULL;
+
+DROP TABLE _d24_inbox_folder;
+`;
+
+function migrateMailState(db: Database): void {
+  const columns = db.prepare("PRAGMA table_info(messages)").all() as {
+    name: string;
+  }[];
+  // Empty = table absent (partial test fixtures that start above v1).
+  if (columns.length === 0) return;
+  const has = (n: string): boolean => columns.some((c) => c.name === n);
+  for (const [name, type] of [
+    ["flag_status", "TEXT"],
+    ["importance", "TEXT"],
+    ["categories_json", "TEXT"],
+    ["location", "TEXT"],
+    ["location_changed_at", "INTEGER"],
+    ["internet_message_id", "TEXT"],
+  ] as const) {
+    if (!has(name)) db.exec(`ALTER TABLE messages ADD COLUMN ${name} ${type}`);
+  }
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_messages_account_imid
+      ON messages(account, internet_message_id) WHERE internet_message_id IS NOT NULL;
+  `);
+  db.exec(MIGRATION_24_BACKFILL);
+}
+
 export function applyMigrations(db: Database): void {
   const current = (
     db.prepare("PRAGMA user_version").get() as { user_version: number }
@@ -722,6 +792,9 @@ export function applyMigrations(db: Database): void {
     // mutating this guard is an equivalent mutant.
     if (current < THREAD_NAVIGATION_MIGRATION) {
       migrateThreadNavigation(db);
+    }
+    if (current < MAIL_STATE_MIGRATION) {
+      migrateMailState(db);
     }
     db.exec(`PRAGMA user_version = ${CURRENT_SCHEMA_VERSION}`);
   });

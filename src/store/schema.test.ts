@@ -2,6 +2,7 @@ import Database from "better-sqlite3";
 import { describe, expect, it } from "vitest";
 import {
   CURRENT_SCHEMA_VERSION,
+  MAIL_STATE_MIGRATION,
   THREAD_NAVIGATION_MIGRATION,
   applyMigrations,
 } from "./schema.js";
@@ -28,7 +29,7 @@ describe("schema / applyMigrations", () => {
     expect(userVersion(db)).toBe(0);
     applyMigrations(db);
     expect(userVersion(db)).toBe(CURRENT_SCHEMA_VERSION);
-    expect(CURRENT_SCHEMA_VERSION).toBe(23);
+    expect(CURRENT_SCHEMA_VERSION).toBe(24);
   });
 
   it("creates all four tables and expected indices", () => {
@@ -1084,7 +1085,7 @@ describe("schema / teams_channel_subscriptions tenant_id (migration 15)", () => 
     applyMigrations(db);
 
     expect(userVersion(db)).toBe(CURRENT_SCHEMA_VERSION);
-    expect(CURRENT_SCHEMA_VERSION).toBe(23);
+    expect(CURRENT_SCHEMA_VERSION).toBe(24);
     expect(hasColumn(db, "teams_channel_subscriptions", "tenant_id")).toBe(
       true,
     );
@@ -1954,8 +1955,8 @@ describe("schema / thread navigation (subject_key + thread index)", () => {
       .prepare("SELECT id, thread_id, subject_key FROM messages ORDER BY id")
       .all() as { id: string; thread_id: string | null; subject_key: string | null }[];
 
-  it("is the latest migration on this branch", () => {
-    expect(CURRENT_SCHEMA_VERSION).toBe(V);
+  it("is applied by the current schema (D's v24 comes after it)", () => {
+    expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(V);
   });
 
   it("adds a nullable messages.subject_key and both indexes on a fresh db", () => {
@@ -2048,5 +2049,220 @@ describe("schema / thread navigation (subject_key + thread index)", () => {
       )
       .all("x", 1) as { detail: string }[];
     expect(plan.map((p) => p.detail).join(" ")).toMatch(/idx_messages_thread_sent/);
+  });
+});
+
+describe("schema / Outlook mail state (migration 24, Jarvis D)", () => {
+  const V = MAIL_STATE_MIGRATION;
+  const INBOX = "folder-inbox-a";
+  const SENT = "folder-sent-a";
+
+  const columns = (db: Database.Database) =>
+    (db.prepare("PRAGMA table_info(messages)").all() as { name: string }[]).map(
+      (c) => c.name,
+    );
+
+  const insert = (
+    db: Database.Database,
+    id: string,
+    opts: {
+      source?: string;
+      account?: string;
+      fromMe?: number;
+      raw?: unknown;
+      body?: string;
+    } = {},
+  ): void => {
+    db.prepare(
+      `INSERT INTO messages (id, source, account, native_id, sent_at, imported_at, body, raw_json, from_me)
+       VALUES (?, ?, ?, ?, 1, 1, ?, ?, ?)`,
+    ).run(
+      id,
+      opts.source ?? "outlook",
+      opts.account ?? "a@example.test",
+      `native-${id}`,
+      opts.body ?? null,
+      opts.raw === undefined ? null : JSON.stringify(opts.raw),
+      opts.fromMe ?? 0,
+    );
+  };
+
+  const full = (folder: string, extra: Record<string, unknown> = {}) => ({
+    id: "g",
+    receivedDateTime: "2026-04-13T10:00:00Z",
+    subject: "s",
+    parentFolderId: folder,
+    isRead: false,
+    flag: { flagStatus: "flagged" },
+    importance: "high",
+    categories: ["Blue category"],
+    internetMessageId: "<m1@example.test>",
+    ...extra,
+  });
+
+  const row = (db: Database.Database, id: string) =>
+    db
+      .prepare(
+        `SELECT is_read, flag_status, importance, categories_json, location,
+                location_changed_at, internet_message_id
+         FROM messages WHERE id = ?`,
+      )
+      .get(id);
+
+  const rewind = (db: Database.Database) =>
+    db.exec(`PRAGMA user_version = ${V - 1}`);
+
+  it("is the latest migration", () => {
+    expect(CURRENT_SCHEMA_VERSION).toBe(V);
+    expect(V).toBe(24);
+  });
+
+  it("adds the mail-state columns and the internetMessageId index on a fresh db", () => {
+    const db = new Database(":memory:");
+    applyMigrations(db);
+    expect(columns(db)).toEqual(
+      expect.arrayContaining([
+        "flag_status",
+        "importance",
+        "categories_json",
+        "location",
+        "location_changed_at",
+        "internet_message_id",
+      ]),
+    );
+    expect(objectNames(db, "index")).toContain("idx_messages_account_imid");
+  });
+
+  it("backfills is_read, flag_status, importance, categories_json, internet_message_id from Outlook raw_json only", () => {
+    const db = new Database(":memory:");
+    applyMigrations(db);
+    insert(db, "o1", { raw: full(INBOX) });
+    insert(db, "t1", { source: "teams", raw: full(INBOX) });
+    rewind(db);
+
+    applyMigrations(db);
+
+    expect(row(db, "o1")).toEqual({
+      is_read: 0,
+      flag_status: "flagged",
+      importance: "high",
+      categories_json: '["Blue category"]',
+      location: "inbox",
+      location_changed_at: null,
+      internet_message_id: "<m1@example.test>",
+    });
+    expect(row(db, "t1")).toEqual({
+      is_read: null,
+      flag_status: null,
+      importance: null,
+      categories_json: null,
+      location: null,
+      location_changed_at: null,
+      internet_message_id: null,
+    });
+  });
+
+  it("location: the account's from_me=0 folder is the Inbox, an owner-sent mail in it stays inbox, other folders are sentItems", () => {
+    const db = new Database(":memory:");
+    applyMigrations(db);
+    insert(db, "in1", { raw: full(INBOX) });
+    insert(db, "in2", { raw: full(INBOX) });
+    insert(db, "own-in-inbox", { fromMe: 1, raw: full(INBOX) });
+    insert(db, "sent1", { fromMe: 1, raw: full(SENT) });
+    // A second account with its own folder ids.
+    insert(db, "b-in", { account: "b@example.test", raw: full("folder-inbox-b") });
+    insert(db, "b-sent", { account: "b@example.test", fromMe: 1, raw: full("folder-sent-b") });
+    // An account with only sent rows: no Inbox folder known -> sentItems.
+    insert(db, "c-sent", { account: "c@example.test", fromMe: 1, raw: full("folder-sent-c") });
+    rewind(db);
+
+    applyMigrations(db);
+
+    const loc = (id: string) =>
+      (db.prepare("SELECT location FROM messages WHERE id = ?").get(id) as {
+        location: string | null;
+      }).location;
+    expect(loc("in1")).toBe("inbox");
+    expect(loc("own-in-inbox")).toBe("inbox");
+    expect(loc("sent1")).toBe("sentItems");
+    expect(loc("b-in")).toBe("inbox");
+    expect(loc("b-sent")).toBe("sentItems");
+    expect(loc("c-sent")).toBe("sentItems");
+  });
+
+  it("a minimal state-change stub gets is_read 1, NULL flag/importance/categories and location inbox", () => {
+    const db = new Database(":memory:");
+    applyMigrations(db);
+    insert(db, "in1", { raw: full(INBOX) });
+    insert(db, "stub", {
+      raw: { "@odata.type": "#microsoft.graph.message", id: "g", parentFolderId: INBOX, isRead: true },
+    });
+    rewind(db);
+
+    applyMigrations(db);
+
+    expect(row(db, "stub")).toEqual({
+      is_read: 1,
+      flag_status: null,
+      importance: null,
+      categories_json: null,
+      location: "inbox",
+      location_changed_at: null,
+      internet_message_id: null,
+    });
+  });
+
+  it("leaves Outlook rows without a parsable payload untouched (location NULL)", () => {
+    const db = new Database(":memory:");
+    applyMigrations(db);
+    insert(db, "noraw");
+    db.prepare(
+      "INSERT INTO messages (id, source, account, native_id, sent_at, imported_at, raw_json) VALUES ('bad', 'outlook', 'a@example.test', 'n', 1, 1, 'not json')",
+    ).run();
+    rewind(db);
+
+    applyMigrations(db);
+
+    expect((row(db, "noraw") as { location: unknown }).location).toBeNull();
+    expect((row(db, "bad") as { location: unknown }).location).toBeNull();
+  });
+
+  it("the backfill does not rewrite the FTS index (relies on A's narrowed messages_au)", () => {
+    const db = new Database(":memory:");
+    applyMigrations(db);
+    insert(db, "o1", { raw: full(INBOX), body: "quarterly" });
+    insert(db, "o2", { raw: full(INBOX), body: "quarterly" });
+    rewind(db);
+    const totalChanges = () =>
+      (db.prepare("SELECT total_changes() AS n").get() as { n: number }).n;
+    const before = totalChanges();
+
+    applyMigrations(db);
+
+    // Two backfilled rows; v23 re-run touches no row (no thread_name).
+    expect(totalChanges() - before).toBe(2);
+    expect(
+      db
+        .prepare("SELECT count(*) AS n FROM messages_fts WHERE messages_fts MATCH 'quarterly'")
+        .get(),
+    ).toEqual({ n: 2 });
+  });
+
+  it("re-applying is a no-op: one set of columns, same values, existing tombstones untouched", () => {
+    const db = new Database(":memory:");
+    applyMigrations(db);
+    insert(db, "o1", { raw: full(INBOX) });
+    insert(db, "gone", { raw: full(INBOX) });
+    rewind(db);
+    applyMigrations(db);
+    db.prepare(
+      "UPDATE messages SET location = 'archive', location_changed_at = 5 WHERE id = 'gone'",
+    ).run();
+    rewind(db);
+    applyMigrations(db);
+
+    expect(columns(db).filter((c) => c === "location")).toHaveLength(1);
+    expect(row(db, "gone")).toMatchObject({ location: "archive", location_changed_at: 5 });
+    expect(row(db, "o1")).toMatchObject({ location: "inbox", is_read: 0 });
   });
 });

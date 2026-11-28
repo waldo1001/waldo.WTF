@@ -17,8 +17,11 @@ code on `main`. No names, addresses or content in this file.
 
 ## 0. Build-phase review against A, B, C (main 089c2d5, schema 23) - DEVIATIONS
 
-Re-read 2026-11-28 in worktree `waldo.WTF-wt-D` before any code. Waiting for the
-orchestrator's answer on D1-D6 before FRAME/RED.
+Re-read 2026-11-28 in worktree `waldo.WTF-wt-D` before any code.
+
+**Orchestrator decision 2026-11-28:** D1, D2, D3, D5, D6 accepted. D4 = **include**
+tombstones in find_related; fields `removedMessageCount` on `threads[]` and
+`threadRemovedMessageCount` on `anchor`, both only when > 0, documented in the tool description.
 
 - **D1 (a) Partial payload vs A/B columns - plan holds, scope widened.** Today a partial
   payload, through A's `toMessage` + the full upsert, also NULLs `recipients_json`,
