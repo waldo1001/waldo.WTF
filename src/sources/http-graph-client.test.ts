@@ -241,3 +241,74 @@ describe("HttpGraphClient with fetchWithTimeout", () => {
     await expect(promise).rejects.toMatchObject({ name: "TimeoutError" });
   });
 });
+
+describe("HttpGraphClient mail-state lookups (Jarvis D)", () => {
+  const ok = (body: unknown) => response({ status: 200, body: JSON.stringify(body) });
+
+  it("getMessage GETs /me/messages/{id} (id URL-encoded) with the bearer and returns the payload", async () => {
+    const { fetch, calls } = scriptFetch([ok({ id: "AA/b+c=", receivedDateTime: "2026-04-01T09:00:00Z" })]);
+    const client = new HttpGraphClient({ fetch, baseUrl: "https://graph.test/v1.0" });
+    const m = await client.getMessage("AA/b+c=", "tok");
+    expect(calls[0]?.url).toBe("https://graph.test/v1.0/me/messages/AA%2Fb%2Bc%3D");
+    expect(calls[0]?.headers.Authorization).toBe("Bearer tok");
+    expect(m?.receivedDateTime).toBe("2026-04-01T09:00:00Z");
+  });
+
+  it("getMessage returns undefined on 404", async () => {
+    const { fetch } = scriptFetch([response({ status: 404, body: "{}" })]);
+    const client = new HttpGraphClient({ fetch });
+    expect(await client.getMessage("x", "tok")).toBeUndefined();
+  });
+
+  it("getMessage maps 401 and 429 like getDelta and throws on 500 without leaking the token", async () => {
+    const client = (status: number, headers?: Record<string, string>) =>
+      new HttpGraphClient({
+        fetch: scriptFetch([response({ status, body: "boom secret-tok", ...(headers && { headers }) })]).fetch,
+      });
+    await expect(client(401).getMessage("x", "secret-tok")).rejects.toBeInstanceOf(TokenExpiredError);
+    await expect(client(429, { "Retry-After": "7" }).getMessage("x", "secret-tok")).rejects.toMatchObject({
+      retryAfterSeconds: 7,
+    });
+    const err = await client(500).getMessage("x", "secret-tok").catch((e: unknown) => e as Error);
+    expect(err.message).toContain("HTTP 500");
+    expect(err.message).not.toContain("secret-tok");
+  });
+
+  it("findMessagesByInternetMessageId filters on internetMessageId with quotes doubled, URL-encoded, and selects the state fields", async () => {
+    const { fetch, calls } = scriptFetch([
+      ok({ value: [{ id: "n1", parentFolderId: "f-arch", isRead: true }] }),
+    ]);
+    const client = new HttpGraphClient({ fetch, baseUrl: "https://graph.test/v1.0" });
+    const hits = await client.findMessagesByInternetMessageId("<o'neil+1@example.test>", "tok");
+    const url = new URL(calls[0]!.url);
+    expect(url.pathname).toBe("/v1.0/me/messages");
+    expect(url.searchParams.get("$filter")).toBe(
+      "internetMessageId eq '<o''neil+1@example.test>'",
+    );
+    expect(url.searchParams.get("$select")).toBe(
+      "id,parentFolderId,isRead,flag,categories,importance",
+    );
+    expect(calls[0]!.url).not.toContain("+1@");
+    expect(hits).toEqual([{ id: "n1", parentFolderId: "f-arch", isRead: true }]);
+  });
+
+  it("findMessagesByInternetMessageId returns [] when value is missing", async () => {
+    const { fetch } = scriptFetch([ok({})]);
+    const client = new HttpGraphClient({ fetch });
+    expect(await client.findMessagesByInternetMessageId("<a@example.test>", "tok")).toEqual([]);
+  });
+
+  it("getWellKnownFolderId GETs /me/mailFolders/{name}?$select=id and returns the id; 404 -> undefined", async () => {
+    const { fetch, calls } = scriptFetch([ok({ id: "f-arch" }), response({ status: 404 })]);
+    const client = new HttpGraphClient({ fetch, baseUrl: "https://graph.test/v1.0" });
+    expect(await client.getWellKnownFolderId("archive", "tok")).toBe("f-arch");
+    expect(calls[0]?.url).toBe("https://graph.test/v1.0/me/mailFolders/archive?$select=id");
+    expect(await client.getWellKnownFolderId("archive", "tok")).toBeUndefined();
+  });
+
+  it("getDelta still throws on 404 (only the lookups treat 404 as absent)", async () => {
+    const { fetch } = scriptFetch([response({ status: 404, body: "nf" })]);
+    const client = new HttpGraphClient({ fetch });
+    await expect(client.getDelta("/x", "tok")).rejects.toThrow("HTTP 404");
+  });
+});

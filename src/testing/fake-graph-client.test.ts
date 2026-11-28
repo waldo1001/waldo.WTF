@@ -112,3 +112,43 @@ describe("FakeGraphClient", () => {
     }
   });
 });
+
+describe("FakeGraphClient mail-state lookups (Jarvis D)", () => {
+  it("returns scripted lookups, records them, and treats absent entries as 404 / no hit", async () => {
+    const g = new FakeGraphClient({
+      steps: [],
+      messages: { m1: { id: "m1", receivedDateTime: "2026-04-01T09:00:00Z", subject: "s" } },
+      byInternetMessageId: { "<a@example.test>": [{ id: "n1", parentFolderId: "f" }] },
+      wellKnownFolders: { archive: "f-arch" },
+    });
+    expect((await g.getMessage("m1", "t"))?.id).toBe("m1");
+    expect(await g.getMessage("nope", "t")).toBeUndefined();
+    expect(await g.findMessagesByInternetMessageId("<a@example.test>", "t")).toEqual([
+      { id: "n1", parentFolderId: "f" },
+    ]);
+    expect(await g.findMessagesByInternetMessageId("<b@example.test>", "t")).toEqual([]);
+    expect(await g.getWellKnownFolderId("archive", "t")).toBe("f-arch");
+    expect(await g.getWellKnownFolderId("junkemail", "t")).toBeUndefined();
+    expect(g.lookups.map((l) => l.method)).toEqual([
+      "getMessage",
+      "getMessage",
+      "findMessagesByInternetMessageId",
+      "findMessagesByInternetMessageId",
+      "getWellKnownFolderId",
+      "getWellKnownFolderId",
+    ]);
+  });
+
+  it("throws a scripted Error", async () => {
+    const boom = new Error("boom");
+    const g = new FakeGraphClient({
+      steps: [],
+      messages: { m1: boom },
+      byInternetMessageId: { "<a@example.test>": boom },
+      wellKnownFolders: { inbox: boom },
+    });
+    await expect(g.getMessage("m1", "t")).rejects.toBe(boom);
+    await expect(g.findMessagesByInternetMessageId("<a@example.test>", "t")).rejects.toBe(boom);
+    await expect(g.getWellKnownFolderId("inbox", "t")).rejects.toBe(boom);
+  });
+});

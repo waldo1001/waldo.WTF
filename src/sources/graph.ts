@@ -13,8 +13,34 @@ export interface GraphMessage {
   toRecipients?: GraphRecipient[];
   ccRecipients?: GraphRecipient[];
   bccRecipients?: GraphRecipient[];
+  // Jarvis D: mail state. Full payloads carry all of them; a minimal
+  // state-change delta carries only the changed ones plus id and
+  // parentFolderId (and no receivedDateTime).
+  isRead?: boolean;
+  flag?: { flagStatus?: string };
+  categories?: string[];
+  importance?: string;
+  parentFolderId?: string;
+  internetMessageId?: string;
   "@removed"?: { reason: string };
 }
+
+// Jarvis D: result of the "where is this mail now" lookup.
+export interface GraphMessageLocation {
+  id: string;
+  parentFolderId?: string;
+  isRead?: boolean;
+  flag?: { flagStatus?: string };
+  categories?: string[];
+  importance?: string;
+}
+
+export type WellKnownMailFolder =
+  | "inbox"
+  | "sentitems"
+  | "archive"
+  | "deleteditems"
+  | "junkemail";
 
 export interface GraphDeltaResponse {
   value: GraphMessage[];
@@ -34,6 +60,24 @@ export interface GraphClient {
    * - HTTP 410 → DeltaTokenInvalidError (caller must restart full sync)
    */
   getDelta(url: string, token: string): Promise<GraphDeltaResponse>;
+
+  /** Jarvis D. GET /me/messages/{id}; undefined on 404. */
+  getMessage(id: string, token: string): Promise<GraphMessage | undefined>;
+
+  /**
+   * Jarvis D. Find a mail in any folder by internetMessageId (Graph ids
+   * change on a folder move). [] when it is no longer in the mailbox.
+   */
+  findMessagesByInternetMessageId(
+    internetMessageId: string,
+    token: string,
+  ): Promise<GraphMessageLocation[]>;
+
+  /** Jarvis D. Id of a well-known folder; undefined on 404 (e.g. no archive). */
+  getWellKnownFolderId(
+    name: WellKnownMailFolder,
+    token: string,
+  ): Promise<string | undefined>;
 }
 
 export class TokenExpiredError extends Error {}
