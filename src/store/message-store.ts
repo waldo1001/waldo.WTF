@@ -210,6 +210,69 @@ export interface GetThreadOptions {
   readonly fromStart?: boolean;
 }
 
+// ---- Jarvis B: thread navigation ----
+
+// Which slice of a thread getThreadWindow returns. Order inside the slice is
+// always (sent_at ASC, id ASC). Bounds match search: `after` inclusive,
+// `before` exclusive.
+export type ThreadWindowAnchor =
+  | { readonly kind: "latest" }
+  | { readonly kind: "first" }
+  | { readonly kind: "before"; readonly before: Date }
+  | { readonly kind: "after"; readonly after: Date; readonly before?: Date }
+  | {
+      readonly kind: "aroundMessage";
+      readonly id: string;
+      readonly sentAt: Date;
+    }
+  | { readonly kind: "aroundTime"; readonly at: Date };
+
+export interface GetThreadWindowOptions {
+  readonly threadId: string;
+  readonly limit?: number;
+  readonly anchor: ThreadWindowAnchor;
+}
+
+export interface ThreadWindow {
+  readonly messages: readonly Message[];
+  // Exact: whether the thread has rows older / newer than the slice (or,
+  // for an empty slice, than the requested bounds).
+  readonly hasMoreBefore: boolean;
+  readonly hasMoreAfter: boolean;
+}
+
+export interface ThreadStats {
+  readonly messageCount: number;
+  readonly oldestSentAt: Date;
+  readonly newestSentAt: Date;
+}
+
+export interface FindRelatedThreadsOptions {
+  readonly account: string;
+  readonly subjectKey: string;
+  readonly excludeThreadId?: string;
+  readonly from: Date;
+  readonly to: Date;
+  readonly anchorAt: Date;
+  readonly limit: number;
+}
+
+// One thread whose subject_key matches, with stats over ALL its stored rows
+// (not just the matching window) and the row nearest in time to the anchor.
+export interface RelatedThreadCandidate {
+  readonly threadId: string;
+  readonly threadName?: string;
+  readonly source: MessageSource;
+  readonly account: string;
+  readonly messageCount: number;
+  readonly oldestSentAt: Date;
+  readonly newestSentAt: Date;
+  readonly nearestMessageId: string;
+  readonly nearestSentAt: Date;
+  // Raw Outlook conversationIndex of the nearest row, when its raw_json has one.
+  readonly conversationIndex?: string;
+}
+
 export interface ListThreadSummariesOptions {
   readonly source: MessageSource;
 }
@@ -252,6 +315,12 @@ export interface MessageStore {
     opts: GetRecentMessagesOptions,
   ): Promise<GetRecentMessagesResult>;
   getThread(opts: GetThreadOptions): Promise<readonly Message[]>;
+  getMessage(id: string): Promise<Message | null>;
+  getThreadWindow(opts: GetThreadWindowOptions): Promise<ThreadWindow>;
+  getThreadStats(threadId: string): Promise<ThreadStats | null>;
+  findRelatedThreads(
+    opts: FindRelatedThreadsOptions,
+  ): Promise<readonly RelatedThreadCandidate[]>;
   listThreadSummaries(
     opts: ListThreadSummariesOptions,
   ): Promise<readonly ThreadSummary[]>;

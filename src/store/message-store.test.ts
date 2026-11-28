@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { InMemoryMessageStore } from "../testing/in-memory-message-store.js";
 import { composeRecentItems } from "./message-store.js";
 import { runMessageStoreContract } from "./message-store-contract.js";
+import { runThreadNavigationContract } from "./thread-navigation-contract.js";
 
 runMessageStoreContract("InMemoryMessageStore", () => {
   const store = new InMemoryMessageStore();
@@ -10,6 +11,10 @@ runMessageStoreContract("InMemoryMessageStore", () => {
     readSyncLog: () => store.syncLog,
   };
 });
+
+runThreadNavigationContract("InMemoryMessageStore", () => ({
+  store: new InMemoryMessageStore(),
+}));
 
 describe("composeRecentItems", () => {
   function spyStore() {

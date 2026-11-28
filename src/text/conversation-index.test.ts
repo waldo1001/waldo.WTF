@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { decodeConversationIndex } from "./conversation-index.js";
+import {
+  conversationIndexFromRawJson,
+  decodeConversationIndex,
+} from "./conversation-index.js";
 
 // Synthetic Outlook conversationIndex: 0x01, top 5 bytes of the FILETIME,
 // a 16-byte GUID, then 5 bytes per reply level (MS-OXOMSG 2.2.1.3).
@@ -46,5 +49,20 @@ describe("decodeConversationIndex", () => {
     expect(decodeConversationIndex(encode(odd))).toBeUndefined();
     const zeroTime = Buffer.alloc(22);
     expect(decodeConversationIndex(encode(zeroTime))).toBeUndefined();
+  });
+});
+
+describe("conversationIndexFromRawJson", () => {
+  it("returns the string field when present", () => {
+    expect(conversationIndexFromRawJson(JSON.stringify({ conversationIndex: "AQID" }))).toBe("AQID");
+  });
+
+  it("returns undefined for missing, non-string, non-JSON and null-JSON input", () => {
+    expect(conversationIndexFromRawJson(undefined)).toBeUndefined();
+    expect(conversationIndexFromRawJson(null)).toBeUndefined();
+    expect(conversationIndexFromRawJson("not json")).toBeUndefined();
+    expect(conversationIndexFromRawJson("null")).toBeUndefined();
+    expect(conversationIndexFromRawJson(JSON.stringify({ conversationIndex: 5 }))).toBeUndefined();
+    expect(conversationIndexFromRawJson(JSON.stringify({ id: "x" }))).toBeUndefined();
   });
 });

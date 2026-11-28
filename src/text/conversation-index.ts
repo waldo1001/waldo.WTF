@@ -44,3 +44,18 @@ export function decodeConversationIndex(
     depth: (bytes.length - HEADER_BYTES) / CHILD_BYTES,
   };
 }
+
+// The raw `conversationIndex` string from a stored Outlook raw_json, or
+// undefined when raw_json is absent, not JSON (WhatsApp rows), or lacks it.
+export function conversationIndexFromRawJson(
+  rawJson: string | undefined | null,
+): string | undefined {
+  if (rawJson === undefined || rawJson === null) return undefined;
+  try {
+    const v = (JSON.parse(rawJson) as { conversationIndex?: unknown })
+      .conversationIndex;
+    return typeof v === "string" ? v : undefined;
+  } catch {
+    return undefined;
+  }
+}

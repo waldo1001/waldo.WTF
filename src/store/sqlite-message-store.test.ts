@@ -1,6 +1,7 @@
 import Database from "better-sqlite3";
 import { describe, expect, it } from "vitest";
 import { runMessageStoreContract } from "./message-store-contract.js";
+import { runThreadNavigationContract } from "./thread-navigation-contract.js";
 import { SqliteMessageStore } from "./sqlite-message-store.js";
 import type { Message } from "./types.js";
 
@@ -33,6 +34,10 @@ runMessageStoreContract("SqliteMessageStore", () => {
     },
   };
 });
+
+runThreadNavigationContract("SqliteMessageStore", () => ({
+  store: new SqliteMessageStore(new Database(":memory:")),
+}));
 
 function baseMsg(id: string, overrides: Partial<Message> = {}): Message {
   return {
@@ -374,5 +379,39 @@ describe("SqliteMessageStore subject_key on upsert (jarvis B)", () => {
     expect(keys(db)).toEqual([
       { id: "o1", subject_key: "quarterly planning review" },
     ]);
+  });
+});
+
+describe("SqliteMessageStore thread window query plans (jarvis B)", () => {
+  const plan = (db: Database.Database, sql: string, ...p: unknown[]) =>
+    (db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...p) as { detail: string }[])
+      .map((r) => r.detail)
+      .join(" ");
+
+  it.each([
+    "SELECT * FROM messages WHERE thread_id = ? AND (sent_at, id) < (?, ?) ORDER BY sent_at DESC, id DESC LIMIT 5",
+    "SELECT * FROM messages WHERE thread_id = ? AND sent_at >= ? ORDER BY sent_at ASC, id ASC LIMIT 5",
+    "SELECT EXISTS(SELECT 1 FROM messages WHERE thread_id = ? AND (sent_at, id) > (?, ?)) AS e",
+  ])("uses idx_messages_thread_sent: %s", (sql) => {
+    const db = new Database(":memory:");
+    new SqliteMessageStore(db);
+    const n = (sql.match(/\?/g) ?? []).length;
+    const params = ["t", 1, "x"].slice(0, n);
+    expect(plan(db, sql, ...params)).toMatch(/idx_messages_thread_sent/);
+  });
+
+  it("findRelatedThreads candidate lookup uses idx_messages_account_subject_key", () => {
+    const db = new Database(":memory:");
+    new SqliteMessageStore(db);
+    expect(
+      plan(
+        db,
+        "SELECT DISTINCT thread_id FROM messages WHERE account = ? AND subject_key = ? AND sent_at >= ? AND sent_at <= ? AND thread_id IS NOT NULL",
+        "a",
+        "k",
+        1,
+        2,
+      ),
+    ).toMatch(/idx_messages_account_subject_key/);
   });
 });

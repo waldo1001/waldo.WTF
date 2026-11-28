@@ -9,6 +9,11 @@ import {
   type GetRecentMessagesOptions,
   type GetRecentMessagesResult,
   type GetThreadOptions,
+  type FindRelatedThreadsOptions,
+  type GetThreadWindowOptions,
+  type RelatedThreadCandidate,
+  type ThreadStats,
+  type ThreadWindow,
   type ListThreadSummariesOptions,
   type MessageStore,
   type SearchMessagesOptions,
@@ -24,6 +29,8 @@ import {
   type SteeringPredicate,
 } from "../store/steering-filter.js";
 import type { SteeringStore } from "../store/steering-store.js";
+import { conversationIndexFromRawJson } from "../text/conversation-index.js";
+import { subjectKey } from "../text/subject-key.js";
 import type {
   AccountRecord,
   CalendarEvent,
@@ -62,6 +69,8 @@ export type InMemoryMessageStoreCall =
   | { method: "searchTranscriptSegments"; query: string; limit: number }
   | { method: "getRecentMessages"; opts: GetRecentMessagesOptions }
   | { method: "getThread"; opts: GetThreadOptions }
+  | { method: "getThreadWindow"; opts: GetThreadWindowOptions }
+  | { method: "findRelatedThreads"; opts: FindRelatedThreadsOptions }
   | {
       method: "listThreadSummaries";
       opts: ListThreadSummariesOptions;
@@ -437,6 +446,148 @@ export class InMemoryMessageStore implements MessageStore {
     return rows.slice(Math.max(0, rows.length - limit));
   }
 
+  async getMessage(id: string): Promise<Message | null> {
+    return this.messages.get(id) ?? null;
+  }
+
+  async getThreadWindow(opts: GetThreadWindowOptions): Promise<ThreadWindow> {
+    this.calls.push({ method: "getThreadWindow", opts });
+    const limit = opts.limit ?? DEFAULT_GET_THREAD_LIMIT;
+    const rows = this.threadRows(opts.threadId);
+    const t = (m: Message): number => m.sentAt.getTime();
+    const a = opts.anchor;
+    let slice: Message[];
+    switch (a.kind) {
+      case "latest":
+        slice = rows.slice(Math.max(0, rows.length - limit));
+        break;
+      case "first":
+        slice = rows.slice(0, limit);
+        break;
+      case "before": {
+        const older = rows.filter((m) => t(m) < a.before.getTime());
+        slice = older.slice(Math.max(0, older.length - limit));
+        break;
+      }
+      case "after":
+        slice = rows
+          .filter(
+            (m) =>
+              t(m) >= a.after.getTime() &&
+              (a.before === undefined || t(m) < a.before.getTime()),
+          )
+          .slice(0, limit);
+        break;
+      case "aroundTime": {
+        const nBefore = Math.floor(limit / 2);
+        const older = rows.filter((m) => t(m) < a.at.getTime());
+        slice = [
+          ...older.slice(Math.max(0, older.length - nBefore)),
+          ...rows.filter((m) => t(m) >= a.at.getTime()).slice(0, limit - nBefore),
+        ];
+        break;
+      }
+      case "aroundMessage": {
+        const key = { sentAt: a.sentAt, id: a.id };
+        const nBefore = Math.floor((limit - 1) / 2);
+        const older = rows.filter((m) => compareThreadOrder(m, key) < 0);
+        slice = [
+          ...older.slice(Math.max(0, older.length - nBefore)),
+          ...rows.filter((m) => compareThreadOrder(m, key) === 0),
+          ...rows
+            .filter((m) => compareThreadOrder(m, key) > 0)
+            .slice(0, limit - 1 - nBefore),
+        ];
+        break;
+      }
+    }
+    const first = slice[0];
+    const last = slice[slice.length - 1];
+    if (first !== undefined && last !== undefined) {
+      return {
+        messages: slice,
+        hasMoreBefore: rows.some((m) => compareThreadOrder(m, first) < 0),
+        hasMoreAfter: rows.some((m) => compareThreadOrder(m, last) > 0),
+      };
+    }
+    // Empty slice: flags are relative to the requested bounds.
+    const lower = a.kind === "after" ? a.after : undefined;
+    const upper =
+      a.kind === "before" ? a.before : a.kind === "after" ? a.before : undefined;
+    return {
+      messages: [],
+      hasMoreBefore:
+        lower !== undefined && rows.some((m) => t(m) < lower.getTime()),
+      hasMoreAfter:
+        upper !== undefined && rows.some((m) => t(m) >= upper.getTime()),
+    };
+  }
+
+  async getThreadStats(threadId: string): Promise<ThreadStats | null> {
+    const rows = this.threadRows(threadId);
+    const first = rows[0];
+    const last = rows[rows.length - 1];
+    if (first === undefined || last === undefined) return null;
+    return {
+      messageCount: rows.length,
+      oldestSentAt: first.sentAt,
+      newestSentAt: last.sentAt,
+    };
+  }
+
+  async findRelatedThreads(
+    opts: FindRelatedThreadsOptions,
+  ): Promise<readonly RelatedThreadCandidate[]> {
+    this.calls.push({ method: "findRelatedThreads", opts });
+    const candidates = new Set<string>();
+    for (const m of this.messages.values()) {
+      if (m.account !== opts.account || m.source !== "outlook") continue;
+      if (m.threadId === undefined || m.threadId === opts.excludeThreadId) continue;
+      const at = m.sentAt.getTime();
+      if (at < opts.from.getTime() || at > opts.to.getTime()) continue;
+      if (subjectKey(m.threadName) === opts.subjectKey) candidates.add(m.threadId);
+    }
+    const anchor = opts.anchorAt.getTime();
+    const distance = (m: Message): number => Math.abs(m.sentAt.getTime() - anchor);
+    const out: RelatedThreadCandidate[] = [];
+    for (const threadId of candidates) {
+      const rows = this.threadRows(threadId).filter(
+        (m) => m.account === opts.account,
+      );
+      const nearest = [...rows].sort(
+        (x, y) => distance(x) - distance(y) || compareIds(x.id, y.id),
+      )[0]!;
+      const conversationIndex = conversationIndexFromRawJson(nearest.rawJson);
+      out.push({
+        threadId,
+        ...(nearest.threadName !== undefined && { threadName: nearest.threadName }),
+        source: nearest.source,
+        account: nearest.account,
+        messageCount: rows.length,
+        oldestSentAt: rows[0]!.sentAt,
+        newestSentAt: rows[rows.length - 1]!.sentAt,
+        nearestMessageId: nearest.id,
+        nearestSentAt: nearest.sentAt,
+        ...(conversationIndex !== undefined && { conversationIndex }),
+      });
+    }
+    out.sort(
+      (x, y) =>
+        Math.abs(x.nearestSentAt.getTime() - anchor) -
+          Math.abs(y.nearestSentAt.getTime() - anchor) ||
+        compareIds(x.threadId, y.threadId),
+    );
+    return out.slice(0, opts.limit);
+  }
+
+  private threadRows(threadId: string): Message[] {
+    const rows: Message[] = [];
+    for (const m of this.messages.values()) {
+      if (m.threadId === threadId) rows.push(m);
+    }
+    return rows.sort(compareThreadOrder);
+  }
+
   async listThreadSummaries(
     opts: ListThreadSummariesOptions,
   ): Promise<readonly ThreadSummary[]> {
@@ -692,3 +843,17 @@ function hasRecipient(m: Message, needle: string): boolean {
   if (r === undefined) return false;
   return [...r.to, ...r.cc, ...r.bcc].some((x) => x.email.toLowerCase() === needle);
 }
+
+// (sent_at, id) order with BINARY id comparison, same as SQLite's default
+// collation, so the fake and the real store agree on ties.
+function compareIds(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function compareThreadOrder(
+  a: { readonly sentAt: Date; readonly id: string },
+  b: { readonly sentAt: Date; readonly id: string },
+): number {
+  return a.sentAt.getTime() - b.sentAt.getTime() || compareIds(a.id, b.id);
+}
+

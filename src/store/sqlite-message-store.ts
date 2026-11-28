@@ -10,6 +10,11 @@ import {
   type GetRecentMessagesOptions,
   type GetRecentMessagesResult,
   type GetThreadOptions,
+  type FindRelatedThreadsOptions,
+  type GetThreadWindowOptions,
+  type RelatedThreadCandidate,
+  type ThreadStats,
+  type ThreadWindow,
   type ListThreadSummariesOptions,
   type MarkTeamsOwnerOptions,
   type MessageStore,
@@ -22,6 +27,7 @@ import {
 } from "./message-store.js";
 import { escapeLikePattern } from "./like-pattern.js";
 import { applyMigrations } from "./schema.js";
+import { conversationIndexFromRawJson } from "../text/conversation-index.js";
 import { subjectKey } from "../text/subject-key.js";
 import {
   buildSteeringPredicate,
@@ -794,6 +800,198 @@ export class SqliteMessageStore implements MessageStore {
       .prepare(sql)
       .all(opts.threadId, limit) as MessageRow[];
     return rows.map(fromRow);
+  }
+
+  async getMessage(id: string): Promise<Message | null> {
+    const row = this.db
+      .prepare("SELECT * FROM messages WHERE id = ?")
+      .get(id) as MessageRow | undefined;
+    return row === undefined ? null : fromRow(row);
+  }
+
+  // Jarvis B. `SELECT *` on purpose: fromRow only reads the columns it knows,
+  // so columns added by later migrations flow through without editing this.
+  // Every query here is (thread_id = ?, sent_at range) on
+  // idx_messages_thread_sent; ties are ordered by id (BINARY).
+  async getThreadWindow(opts: GetThreadWindowOptions): Promise<ThreadWindow> {
+    const limit = opts.limit ?? DEFAULT_GET_THREAD_LIMIT;
+    const tid = opts.threadId;
+    const a = opts.anchor;
+    const older = (where: string, n: number, ...p: (string | number)[]) =>
+      (
+        this.db
+          .prepare(
+            `SELECT * FROM messages WHERE thread_id = ? AND ${where}
+             ORDER BY sent_at DESC, id DESC LIMIT ?`,
+          )
+          .all(tid, ...p, n) as MessageRow[]
+      ).reverse();
+    const newer = (where: string, n: number, ...p: (string | number)[]) =>
+      this.db
+        .prepare(
+          `SELECT * FROM messages WHERE thread_id = ? AND ${where}
+           ORDER BY sent_at ASC, id ASC LIMIT ?`,
+        )
+        .all(tid, ...p, n) as MessageRow[];
+
+    let rows: MessageRow[];
+    switch (a.kind) {
+      case "latest":
+        rows = older("1", limit);
+        break;
+      case "first":
+        rows = newer("1", limit);
+        break;
+      case "before":
+        rows = older("sent_at < ?", limit, a.before.getTime());
+        break;
+      case "after":
+        rows =
+          a.before === undefined
+            ? newer("sent_at >= ?", limit, a.after.getTime())
+            : newer(
+                "sent_at >= ? AND sent_at < ?",
+                limit,
+                a.after.getTime(),
+                a.before.getTime(),
+              );
+        break;
+      case "aroundTime": {
+        const nBefore = Math.floor(limit / 2);
+        rows = [
+          ...older("sent_at < ?", nBefore, a.at.getTime()),
+          ...newer("sent_at >= ?", limit - nBefore, a.at.getTime()),
+        ];
+        break;
+      }
+      case "aroundMessage": {
+        const nBefore = Math.floor((limit - 1) / 2);
+        const s = a.sentAt.getTime();
+        rows = [
+          ...older("(sent_at, id) < (?, ?)", nBefore, s, a.id),
+          ...newer("sent_at = ? AND id = ?", 1, s, a.id),
+          ...newer("(sent_at, id) > (?, ?)", limit - 1 - nBefore, s, a.id),
+        ];
+        break;
+      }
+    }
+
+    const exists = (where: string, ...p: (string | number)[]): boolean =>
+      (
+        this.db
+          .prepare(
+            `SELECT EXISTS(SELECT 1 FROM messages WHERE thread_id = ? AND ${where}) AS e`,
+          )
+          .get(tid, ...p) as { e: number }
+      ).e === 1;
+
+    const first = rows[0];
+    const last = rows[rows.length - 1];
+    if (first !== undefined && last !== undefined) {
+      return {
+        messages: rows.map(fromRow),
+        hasMoreBefore: exists("(sent_at, id) < (?, ?)", first.sent_at, first.id),
+        hasMoreAfter: exists("(sent_at, id) > (?, ?)", last.sent_at, last.id),
+      };
+    }
+    // Empty slice: flags are relative to the requested bounds.
+    const lower = a.kind === "after" ? a.after : undefined;
+    const upper =
+      a.kind === "before" ? a.before : a.kind === "after" ? a.before : undefined;
+    return {
+      messages: [],
+      hasMoreBefore:
+        lower !== undefined && exists("sent_at < ?", lower.getTime()),
+      hasMoreAfter:
+        upper !== undefined && exists("sent_at >= ?", upper.getTime()),
+    };
+  }
+
+  async getThreadStats(threadId: string): Promise<ThreadStats | null> {
+    const r = this.db
+      .prepare(
+        "SELECT COUNT(*) AS n, MIN(sent_at) AS oldest, MAX(sent_at) AS newest FROM messages WHERE thread_id = ?",
+      )
+      .get(threadId) as { n: number; oldest: number | null; newest: number | null };
+    if (r.n === 0 || r.oldest === null || r.newest === null) return null;
+    return {
+      messageCount: r.n,
+      oldestSentAt: new Date(r.oldest),
+      newestSentAt: new Date(r.newest),
+    };
+  }
+
+  // Jarvis B. Candidate threads come from idx_messages_account_subject_key
+  // (subject_key is only written for Outlook rows); stats cover ALL stored
+  // rows of each thread for that account; the nearest row to the anchor is
+  // picked per thread with ROW_NUMBER.
+  async findRelatedThreads(
+    opts: FindRelatedThreadsOptions,
+  ): Promise<readonly RelatedThreadCandidate[]> {
+    const rows = this.db
+      .prepare(
+        `
+      WITH cand AS (
+        SELECT DISTINCT thread_id FROM messages
+        WHERE account = @account AND subject_key = @key
+          AND sent_at >= @from AND sent_at <= @to
+          AND thread_id IS NOT NULL
+          AND (@exclude IS NULL OR thread_id <> @exclude)
+      ),
+      t AS (
+        SELECT m.id, m.thread_id, m.thread_name, m.source, m.account,
+               m.sent_at, m.raw_json,
+               COUNT(*) OVER w AS n,
+               MIN(m.sent_at) OVER w AS oldest,
+               MAX(m.sent_at) OVER w AS newest,
+               ROW_NUMBER() OVER (
+                 PARTITION BY m.thread_id
+                 ORDER BY ABS(m.sent_at - @at), m.id
+               ) AS rn
+        FROM messages m JOIN cand c ON m.thread_id = c.thread_id
+        WHERE m.account = @account
+        WINDOW w AS (PARTITION BY m.thread_id)
+      )
+      SELECT * FROM t WHERE rn = 1
+      ORDER BY ABS(sent_at - @at), thread_id
+      LIMIT @limit
+    `,
+      )
+      .all({
+        account: opts.account,
+        key: opts.subjectKey,
+        from: opts.from.getTime(),
+        to: opts.to.getTime(),
+        exclude: opts.excludeThreadId ?? null,
+        at: opts.anchorAt.getTime(),
+        limit: opts.limit,
+      }) as {
+      id: string;
+      thread_id: string;
+      thread_name: string | null;
+      source: string;
+      account: string;
+      sent_at: number;
+      raw_json: string | null;
+      n: number;
+      oldest: number;
+      newest: number;
+    }[];
+    return rows.map((r) => {
+      const conversationIndex = conversationIndexFromRawJson(r.raw_json);
+      return {
+        threadId: r.thread_id,
+        ...(r.thread_name !== null && { threadName: r.thread_name }),
+        source: r.source as MessageSource,
+        account: r.account,
+        messageCount: r.n,
+        oldestSentAt: new Date(r.oldest),
+        newestSentAt: new Date(r.newest),
+        nearestMessageId: r.id,
+        nearestSentAt: new Date(r.sent_at),
+        ...(conversationIndex !== undefined && { conversationIndex }),
+      };
+    });
   }
 
   async listThreadSummaries(
