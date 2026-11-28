@@ -16,8 +16,12 @@ import {
   type ThreadStats,
   type ThreadWindow,
   type ListThreadSummariesOptions,
+  type MailStateFields,
   type MarkTeamsOwnerOptions,
+  type MessageStatePatch,
   type MessageStore,
+  type OutlookStub,
+  type TombstoneInput,
   type SearchMessagesOptions,
   type SearchMessagesResult,
   type SearchTranscriptSegmentsResult,
@@ -42,6 +46,9 @@ import type {
   EventAttendee,
   EventKey,
   EventResponseStatus,
+  FlagStatus,
+  Importance,
+  MailLocation,
   Message,
   MessageRecipients,
   MessageSource,
@@ -80,12 +87,18 @@ interface MessageRow {
   sender_type: string | null;
   sent_by_owner: number | null;
   recipients_json: string | null;
+  flag_status: string | null;
+  importance: string | null;
+  categories_json: string | null;
+  location: string | null;
+  location_changed_at: number | null;
 }
 
 // Write-only columns: stored for indexing, never projected back into a
 // Message (pinned by the "pinned read shapes" tests).
 interface MessageWriteRow extends MessageRow {
   subject_key: string | null;
+  internet_message_id: string | null;
 }
 
 interface SyncStateRow {
@@ -202,14 +215,18 @@ export class SqliteMessageStore implements MessageStore {
         sent_at, imported_at, is_read, body, body_html, raw_json,
         chat_type, reply_to_id, mentions_json, from_me,
         sender_id, sender_type, sent_by_owner, recipients_json,
-        subject_key
+        subject_key,
+        flag_status, importance, categories_json, location,
+        location_changed_at, internet_message_id
       ) VALUES (
         @id, @source, @account, @native_id,
         @thread_id, @thread_name, @sender_name, @sender_email,
         @sent_at, @imported_at, @is_read, @body, @body_html, @raw_json,
         @chat_type, @reply_to_id, @mentions_json, @from_me,
         @sender_id, @sender_type, @sent_by_owner, @recipients_json,
-        @subject_key
+        @subject_key,
+        @flag_status, @importance, @categories_json, @location,
+        @location_changed_at, @internet_message_id
       )
       ON CONFLICT(id) DO UPDATE SET
         source = excluded.source,
@@ -233,7 +250,13 @@ export class SqliteMessageStore implements MessageStore {
         sender_type = excluded.sender_type,
         sent_by_owner = excluded.sent_by_owner,
         recipients_json = excluded.recipients_json,
-        subject_key = excluded.subject_key
+        subject_key = excluded.subject_key,
+        flag_status = excluded.flag_status,
+        importance = excluded.importance,
+        categories_json = excluded.categories_json,
+        location = excluded.location,
+        location_changed_at = excluded.location_changed_at,
+        internet_message_id = excluded.internet_message_id
     `);
     this.deleteStmt = db.prepare("DELETE FROM messages WHERE id = ?");
     this.getSyncStmt = db.prepare(
@@ -344,6 +367,21 @@ export class SqliteMessageStore implements MessageStore {
       for (const m of rows) {
         const exists = this.existsStmt.get(m.id) !== undefined;
         this.upsertStmt.run(toRow(m));
+        // Jarvis D: a mail moved back into a synced folder arrives with a
+        // new Graph id; its tombstone (same internetMessageId) goes.
+        if (
+          m.source === "outlook" &&
+          m.internetMessageId !== undefined &&
+          (m.location === "inbox" || m.location === "sentItems")
+        ) {
+          this.db
+            .prepare(
+              `DELETE FROM messages
+               WHERE account = ? AND internet_message_id = ? AND id <> ?
+                 AND ${REMOVED_ROW}`,
+            )
+            .run(m.account, m.internetMessageId, m.id);
+        }
         if (exists) updated++;
         else added++;
       }
@@ -775,7 +813,8 @@ export class SqliteMessageStore implements MessageStore {
              thread_id, thread_name, sender_name, sender_email,
              sent_at, imported_at, is_read, body, body_html, raw_json,
              chat_type, reply_to_id, mentions_json, from_me,
-             sender_id, sender_type, sent_by_owner, recipients_json
+             sender_id, sender_type, sent_by_owner, recipients_json,
+             flag_status, importance, categories_json, location, location_changed_at
       FROM messages
       WHERE thread_id = ?
       ORDER BY sent_at ASC, id ASC
@@ -786,7 +825,8 @@ export class SqliteMessageStore implements MessageStore {
              thread_id, thread_name, sender_name, sender_email,
              sent_at, imported_at, is_read, body, body_html, raw_json,
              chat_type, reply_to_id, mentions_json, from_me,
-             sender_id, sender_type, sent_by_owner, recipients_json
+             sender_id, sender_type, sent_by_owner, recipients_json,
+             flag_status, importance, categories_json, location, location_changed_at
       FROM (
         SELECT *
         FROM messages
@@ -819,7 +859,9 @@ export class SqliteMessageStore implements MessageStore {
     const a = opts.anchor;
     // Appended to every slice / hasMore query; the aroundMessage anchor row
     // itself is fetched without it (an explicitly requested row is returned).
-    const sys = opts.excludeSystemEvents === true ? ` AND ${NOT_SYSTEM_EVENT}` : "";
+    const sys =
+      (opts.excludeSystemEvents === true ? ` AND ${NOT_SYSTEM_EVENT}` : "") +
+      (opts.excludeRemoved === true ? ` AND ${LIVE_ROW}` : "");
     const older = (where: string, n: number, ...p: (string | number)[]) =>
       (
         this.db
@@ -937,9 +979,16 @@ export class SqliteMessageStore implements MessageStore {
   async getThreadStats(threadId: string): Promise<ThreadStats | null> {
     const r = this.db
       .prepare(
-        "SELECT COUNT(*) AS n, MIN(sent_at) AS oldest, MAX(sent_at) AS newest FROM messages WHERE thread_id = ?",
+        `SELECT COUNT(*) AS n, MIN(sent_at) AS oldest, MAX(sent_at) AS newest,
+                SUM(CASE WHEN ${REMOVED_ROW} THEN 1 ELSE 0 END) AS removed
+         FROM messages WHERE thread_id = ?`,
       )
-      .get(threadId) as { n: number; oldest: number | null; newest: number | null };
+      .get(threadId) as {
+      n: number;
+      oldest: number | null;
+      newest: number | null;
+      removed: number | null;
+    };
     // n = 0 iff MIN/MAX are NULL; the three checks are one fact (equivalent
     // mutants), kept so the types narrow.
     if (r.n === 0 || r.oldest === null || r.newest === null) return null;
@@ -947,6 +996,7 @@ export class SqliteMessageStore implements MessageStore {
       messageCount: r.n,
       oldestSentAt: new Date(r.oldest),
       newestSentAt: new Date(r.newest),
+      ...(r.removed !== null && r.removed > 0 && { removedMessageCount: r.removed }),
     };
   }
 
@@ -974,6 +1024,7 @@ export class SqliteMessageStore implements MessageStore {
                MIN(m.sent_at) OVER w AS oldest,
                MAX(m.sent_at) OVER w AS newest,
                SUM(CASE WHEN m.sent_by_owner = 1 THEN 1 ELSE 0 END) OVER w AS owner_n,
+               SUM(CASE WHEN ${REMOVED_ROW_M} THEN 1 ELSE 0 END) OVER w AS removed_n,
                ROW_NUMBER() OVER (
                  PARTITION BY m.thread_id
                  ORDER BY ABS(m.sent_at - @at), m.id
@@ -1007,6 +1058,7 @@ export class SqliteMessageStore implements MessageStore {
       oldest: number;
       newest: number;
       owner_n: number;
+      removed_n: number;
     }[];
     return rows.map((r) => {
       const conversationIndex = conversationIndexFromRawJson(r.raw_json);
@@ -1021,6 +1073,7 @@ export class SqliteMessageStore implements MessageStore {
         nearestMessageId: r.id,
         nearestSentAt: new Date(r.sent_at),
         byOwnerCount: r.owner_n,
+        ...(r.removed_n > 0 && { removedMessageCount: r.removed_n }),
         ...(conversationIndex !== undefined && { conversationIndex }),
       };
     });
@@ -1029,21 +1082,28 @@ export class SqliteMessageStore implements MessageStore {
   async listThreadSummaries(
     opts: ListThreadSummariesOptions,
   ): Promise<readonly ThreadSummary[]> {
+    // Jarvis D: by default counts, dates and the display name come from live
+    // rows only (today's meaning) and a thread of only tombstones is left
+    // out. Unqualified columns in the subquery resolve to m2.
+    const counted = opts.includeRemoved === true ? "1" : LIVE_ROW;
     const rows = this.db
       .prepare(
         `
       SELECT
         thread_id AS threadId,
-        COUNT(*) AS messageCount,
-        MAX(sent_at) AS newestSentAt,
-        MIN(sent_at) AS oldestSentAt,
+        COUNT(*) FILTER (WHERE ${counted}) AS messageCount,
+        MAX(sent_at) FILTER (WHERE ${counted}) AS newestSentAt,
+        MIN(sent_at) FILTER (WHERE ${counted}) AS oldestSentAt,
+        COUNT(*) FILTER (WHERE ${REMOVED_ROW}) AS removedCount,
         (SELECT thread_name FROM messages m2
            WHERE m2.source = m1.source AND m2.thread_id = m1.thread_id
+             AND ${counted}
            ORDER BY m2.sent_at DESC, m2.id DESC
            LIMIT 1) AS threadName
       FROM messages m1
       WHERE source = ? AND thread_id IS NOT NULL
       GROUP BY thread_id
+      HAVING messageCount > 0
       ORDER BY newestSentAt DESC
     `,
       )
@@ -1052,6 +1112,7 @@ export class SqliteMessageStore implements MessageStore {
       messageCount: number;
       newestSentAt: number;
       oldestSentAt: number;
+      removedCount: number;
       threadName: string | null;
     }[];
     return rows.map((r) => ({
@@ -1061,7 +1122,83 @@ export class SqliteMessageStore implements MessageStore {
       messageCount: r.messageCount,
       newestSentAt: new Date(r.newestSentAt),
       oldestSentAt: new Date(r.oldestSentAt),
+      ...(r.removedCount > 0 && { removedMessageCount: r.removedCount }),
     }));
+  }
+
+  async patchMessageState(id: string, patch: MessageStatePatch): Promise<boolean> {
+    const r = this.db
+      .prepare(
+        `UPDATE messages SET ${STATE_SET_SQL},
+           raw_json = CASE WHEN json_valid(raw_json)
+             THEN json_patch(raw_json, @raw_patch) ELSE @raw_patch END,
+           imported_at = @imported_at
+         WHERE id = @id`,
+      )
+      .run({
+        id,
+        ...stateParams(patch),
+        raw_patch: patch.rawJsonPatch,
+        imported_at: patch.importedAt.getTime(),
+      });
+    return r.changes > 0;
+  }
+
+  async tombstoneMessage(input: TombstoneInput): Promise<boolean> {
+    // body is never written here, so A's narrowed messages_au does not
+    // reindex FTS; the plain body stays searchable.
+    const r = this.db
+      .prepare(
+        `UPDATE messages SET ${STATE_SET_SQL},
+           location = @location,
+           location_changed_at = @at,
+           body_html = NULL,
+           raw_json = CASE WHEN json_valid(raw_json)
+             THEN json_remove(raw_json, '$.body', '$.uniqueBody') ELSE raw_json END
+         WHERE id = @id`,
+      )
+      .run({
+        id: input.id,
+        ...stateParams(input.state ?? {}),
+        location: input.location,
+        at: input.at.getTime(),
+      });
+    return r.changes > 0;
+  }
+
+  async getInternetMessageIds(
+    ids: readonly string[],
+  ): Promise<ReadonlyMap<string, string | undefined>> {
+    const out = new Map<string, string | undefined>();
+    if (ids.length === 0) return out;
+    const rows = this.db
+      .prepare(
+        `SELECT id, internet_message_id FROM messages
+         WHERE id IN (${ids.map(() => "?").join(", ")})`,
+      )
+      .all(...ids) as { id: string; internet_message_id: string | null }[];
+    for (const r of rows) out.set(r.id, r.internet_message_id ?? undefined);
+    return out;
+  }
+
+  async listOutlookStubs(account: string, limit: number): Promise<readonly OutlookStub[]> {
+    // thread_id / sender_email narrow cheaply on early columns; the
+    // raw_json check confirms the minimal payload (full rows always carry
+    // receivedDateTime, a draft without thread or sender included).
+    const rows = this.db
+      .prepare(
+        `SELECT id, native_id FROM messages
+         WHERE account = ? AND source = 'outlook'
+           AND thread_id IS NULL AND sender_email IS NULL
+           AND ${LIVE_ROW}
+           AND raw_json IS NOT NULL
+           AND (CASE WHEN json_valid(raw_json)
+                  THEN json_extract(raw_json, '$.receivedDateTime') END) IS NULL
+         ORDER BY imported_at ASC, id ASC
+         LIMIT ?`,
+      )
+      .all(account, limit) as { id: string; native_id: string }[];
+    return rows.map((r) => ({ id: r.id, nativeId: r.native_id }));
   }
 
   async getRecentMessages(
@@ -1083,6 +1220,9 @@ export class SqliteMessageStore implements MessageStore {
     }
     if (opts.excludeSystemEvents === true) {
       baseClauses.push(NOT_SYSTEM_EVENT_M);
+    }
+    if (opts.includeRemoved !== true) {
+      baseClauses.push(LIVE_ROW_M);
     }
 
     const predicate = await this.loadPredicate(opts.includeMuted);
@@ -1112,7 +1252,8 @@ export class SqliteMessageStore implements MessageStore {
              m.thread_id, m.thread_name, m.sender_name, m.sender_email,
              m.sent_at, m.imported_at, m.is_read, m.body, m.body_html, m.raw_json,
              m.chat_type, m.reply_to_id, m.mentions_json, m.from_me,
-               m.sender_id, m.sender_type, m.sent_by_owner, m.recipients_json
+               m.sender_id, m.sender_type, m.sent_by_owner, m.recipients_json,
+               m.flag_status, m.importance, m.categories_json, m.location, m.location_changed_at
       FROM messages m
       WHERE ${dataClauses.join(" AND ")}
       ORDER BY m.sent_at DESC, m.id DESC
@@ -1257,6 +1398,9 @@ export class SqliteMessageStore implements MessageStore {
     if (opts?.excludeSystemEvents === true) {
       scopeClauses.push(NOT_SYSTEM_EVENT_M);
     }
+    if (opts?.includeRemoved !== true) {
+      scopeClauses.push(LIVE_ROW_M);
+    }
 
     let mutedCount = 0;
     if (predicate.sqlFragment !== null) {
@@ -1285,6 +1429,7 @@ export class SqliteMessageStore implements MessageStore {
                m.sent_at, m.imported_at, m.is_read, m.body, m.body_html, m.raw_json,
                m.chat_type, m.reply_to_id, m.mentions_json, m.from_me,
                m.sender_id, m.sender_type, m.sent_by_owner, m.recipients_json,
+               m.flag_status, m.importance, m.categories_json, m.location, m.location_changed_at,
                snippet(messages_fts, 0, '[', ']', '…', 16) AS snippet,
                bm25(messages_fts) AS rank
         FROM messages_fts
@@ -1299,6 +1444,7 @@ export class SqliteMessageStore implements MessageStore {
                m.sent_at, m.imported_at, m.is_read, m.body, m.body_html, m.raw_json,
                m.chat_type, m.reply_to_id, m.mentions_json, m.from_me,
                m.sender_id, m.sender_type, m.sent_by_owner, m.recipients_json,
+               m.flag_status, m.importance, m.categories_json, m.location, m.location_changed_at,
                '' AS snippet,
                (-m.sent_at) AS rank
         FROM messages m
@@ -1413,6 +1559,34 @@ function parseMentions(raw: string | null): readonly string[] | undefined {
 const NOT_SYSTEM_EVENT = "sender_type IS NOT 'system'";
 const NOT_SYSTEM_EVENT_M = "m.sender_type IS NOT 'system'";
 
+// Jarvis D: a tombstone is an Outlook row whose location is outside the
+// two synced folders. NULL (every non-Outlook row) is live.
+const LIVE_ROW = "(location IS NULL OR location IN ('inbox', 'sentItems'))";
+const LIVE_ROW_M = "(m.location IS NULL OR m.location IN ('inbox', 'sentItems'))";
+const REMOVED_ROW = `NOT ${LIVE_ROW}`;
+const REMOVED_ROW_M = `NOT ${LIVE_ROW_M}`;
+
+// Jarvis D: each state column is only written when its key was given
+// (has_x = 1); otherwise it keeps its stored value.
+const STATE_SET_SQL = `
+  is_read = CASE WHEN @has_is_read THEN @is_read ELSE is_read END,
+  flag_status = CASE WHEN @has_flag_status THEN @flag_status ELSE flag_status END,
+  importance = CASE WHEN @has_importance THEN @importance ELSE importance END,
+  categories_json = CASE WHEN @has_categories THEN @categories_json ELSE categories_json END`;
+
+function stateParams(s: MailStateFields): Record<string, string | number | null> {
+  return {
+    has_is_read: s.isRead !== undefined ? 1 : 0,
+    is_read: boolToInt(s.isRead),
+    has_flag_status: s.flagStatus !== undefined ? 1 : 0,
+    flag_status: nullable(s.flagStatus),
+    has_importance: s.importance !== undefined ? 1 : 0,
+    importance: nullable(s.importance),
+    has_categories: s.categories !== undefined ? 1 : 0,
+    categories_json: s.categories === undefined ? null : JSON.stringify(s.categories),
+  };
+}
+
 function fromRow(r: MessageRow): Message {
   const mentions = parseMentions(r.mentions_json);
   const recipients = parseRecipients(r.recipients_json);
@@ -1439,6 +1613,23 @@ function fromRow(r: MessageRow): Message {
     ...(r.sender_id !== null && { senderId: r.sender_id }),
     ...(r.sender_type !== null && { senderType: r.sender_type as SenderType }),
     ...(r.sent_by_owner !== null && { byOwner: r.sent_by_owner === 1 }),
+    ...mailStateFromRow(r),
+  };
+}
+
+// Jarvis D. Columns are absent on rows read through a projection that
+// predates v24 (undefined) as well as NULL; both mean unknown.
+function mailStateFromRow(r: MessageRow): Partial<Message> {
+  // Same shape as mentions_json: a JSON array of strings.
+  const categories = parseMentions(r.categories_json ?? null);
+  return {
+    ...(r.flag_status != null && { flagStatus: r.flag_status as FlagStatus }),
+    ...(r.importance != null && { importance: r.importance as Importance }),
+    ...(categories !== undefined && { categories }),
+    ...(r.location != null && { location: r.location as MailLocation }),
+    ...(r.location_changed_at != null && {
+      locationChangedAt: new Date(r.location_changed_at),
+    }),
   };
 }
 
@@ -1471,6 +1662,14 @@ function toRow(m: Message): MessageWriteRow {
     recipients_json: m.recipients === undefined ? null : JSON.stringify(m.recipients),
     subject_key:
       m.source === "outlook" ? (subjectKey(m.threadName) ?? null) : null,
+    flag_status: nullable(m.flagStatus),
+    importance: nullable(m.importance),
+    categories_json:
+      m.categories === undefined ? null : JSON.stringify(m.categories),
+    location: nullable(m.location),
+    location_changed_at:
+      m.locationChangedAt === undefined ? null : m.locationChangedAt.getTime(),
+    internet_message_id: nullable(m.internetMessageId),
   };
 }
 

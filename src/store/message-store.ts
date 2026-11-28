@@ -1,5 +1,8 @@
 import type {
   AccountRecord,
+  FlagStatus,
+  Importance,
+  RemovedMailLocation,
   CalendarEvent,
   ChatCursorEntry,
   EventKey,
@@ -63,6 +66,8 @@ export interface GetRecentItemsOptions {
   readonly includeMuted?: boolean;
   // Jarvis C: drop Teams system events (sender_type 'system') before LIMIT.
   readonly excludeSystemEvents?: boolean;
+  // Jarvis D: include Outlook tombstones (default: excluded).
+  readonly includeRemoved?: boolean;
 }
 
 export interface GetRecentItemsResult {
@@ -108,6 +113,7 @@ export async function composeRecentItems(
         includeMuted: opts.includeMuted,
       }),
       ...(opts.excludeSystemEvents === true && { excludeSystemEvents: true }),
+      ...(opts.includeRemoved === true && { includeRemoved: true }),
     });
     messages = r.messages;
     mutedCount = r.mutedCount;
@@ -170,6 +176,8 @@ export interface GetRecentMessagesOptions {
   readonly includeMuted?: boolean;
   // Jarvis C: drop Teams system events (sender_type 'system') before LIMIT.
   readonly excludeSystemEvents?: boolean;
+  // Jarvis D: include Outlook tombstones (default: excluded).
+  readonly includeRemoved?: boolean;
 }
 
 export interface GetRecentMessagesResult {
@@ -191,6 +199,8 @@ export interface SearchMessagesOptions {
   // returns no hits.
   // Jarvis C: drop Teams system events (sender_type 'system') before LIMIT.
   readonly excludeSystemEvents?: boolean;
+  // Jarvis D: include Outlook tombstones (default: excluded).
+  readonly includeRemoved?: boolean;
 }
 
 export interface MarkTeamsOwnerOptions {
@@ -243,6 +253,10 @@ export interface GetThreadWindowOptions {
   // Skips system events in the slice and in hasMoreBefore / hasMoreAfter.
   // An aroundMessage anchor is returned even when it is a system event.
   readonly excludeSystemEvents?: boolean;
+  // Jarvis D: skip Outlook tombstones in the slice and the hasMore flags
+  // (default: included, get_thread's approved default). An aroundMessage
+  // anchor is returned even when it is a tombstone.
+  readonly excludeRemoved?: boolean;
 }
 
 export interface ThreadWindow {
@@ -257,6 +271,8 @@ export interface ThreadStats {
   readonly messageCount: number;
   readonly oldestSentAt: Date;
   readonly newestSentAt: Date;
+  // Jarvis D: tombstones among messageCount, only when > 0.
+  readonly removedMessageCount?: number;
 }
 
 export interface FindRelatedThreadsOptions {
@@ -283,12 +299,48 @@ export interface RelatedThreadCandidate {
   readonly nearestSentAt: Date;
   // Stored rows of the thread with sent_by_owner = 1 (item A's owner flag).
   readonly byOwnerCount: number;
+  // Jarvis D: tombstones among messageCount (which counts all stored
+  // rows), only when > 0.
+  readonly removedMessageCount?: number;
   // Raw Outlook conversationIndex of the nearest row, when its raw_json has one.
   readonly conversationIndex?: string;
 }
 
 export interface ListThreadSummariesOptions {
   readonly source: MessageSource;
+  // Jarvis D: default false = counts and dates over live rows only, and a
+  // thread with only tombstones is omitted.
+  readonly includeRemoved?: boolean;
+}
+
+// ---- Jarvis D: Outlook mail state ----
+
+// State fields carried by a Graph payload; a key that is absent here is
+// left unchanged in the store.
+export interface MailStateFields {
+  readonly isRead?: boolean;
+  readonly flagStatus?: FlagStatus;
+  readonly importance?: Importance;
+  readonly categories?: readonly string[];
+}
+
+export interface MessageStatePatch extends MailStateFields {
+  // JSON object merged into raw_json (RFC 7396 merge patch).
+  readonly rawJsonPatch: string;
+  readonly importedAt: Date;
+}
+
+export interface TombstoneInput {
+  readonly id: string;
+  readonly location: RemovedMailLocation;
+  readonly at: Date;
+  // Current state from the "where is it now" lookup, when there was one.
+  readonly state?: MailStateFields;
+}
+
+export interface OutlookStub {
+  readonly id: string;
+  readonly nativeId: string;
 }
 
 export const DEFAULT_GET_THREAD_LIMIT = 200;
@@ -343,6 +395,21 @@ export interface MessageStore {
   listThreadSummaries(
     opts: ListThreadSummariesOptions,
   ): Promise<readonly ThreadSummary[]>;
+  // Jarvis D. Partial Outlook delta: update only the given state columns
+  // and merge rawJsonPatch into raw_json. Never inserts. false = no row.
+  patchMessageState(id: string, patch: MessageStatePatch): Promise<boolean>;
+  // Jarvis D. Mark a mail that left its synced folder (retention option C):
+  // keep the row with location + location_changed_at, drop body_html and
+  // the body inside raw_json, keep the plain body. false = no row.
+  tombstoneMessage(input: TombstoneInput): Promise<boolean>;
+  // Jarvis D. internetMessageId per existing row id (undefined when the
+  // row has none). Ids without a row are absent from the map.
+  getInternetMessageIds(
+    ids: readonly string[],
+  ): Promise<ReadonlyMap<string, string | undefined>>;
+  // Jarvis D. Outlook rows clobbered by a minimal delta payload (no
+  // receivedDateTime in raw_json, no thread, no sender) that are still live.
+  listOutlookStubs(account: string, limit: number): Promise<readonly OutlookStub[]>;
   getSyncStatus(now: Date): Promise<readonly SyncStatusRow[]>;
   getSyncLogRecent(limit: number): Promise<readonly SyncLogEntry[]>;
   getChatCursor(

@@ -32,6 +32,30 @@ export interface MessageRecipients {
 // has eventDetail). Absent = unknown or not a Teams row.
 export type SenderType = "user" | "application" | "system";
 
+// Jarvis D: Outlook mail state. Absent on a Message = unknown.
+export type FlagStatus = "notFlagged" | "flagged" | "complete";
+export type Importance = "low" | "normal" | "high";
+
+// Where an Outlook mail is now. The two synced folders are "live"; every
+// other value marks a tombstone: the mail left the synced folder and the
+// row is kept slim (plain body, no body_html, raw_json without body).
+export const LIVE_MAIL_LOCATIONS = ["inbox", "sentItems"] as const;
+export type LiveMailLocation = (typeof LIVE_MAIL_LOCATIONS)[number];
+export type RemovedMailLocation =
+  | "archive"
+  | "deletedItems"
+  | "junk"
+  | "otherFolder"
+  | "deleted"
+  | "removed";
+export type MailLocation = LiveMailLocation | RemovedMailLocation;
+
+export function isRemovedLocation(
+  location: MailLocation | undefined,
+): location is RemovedMailLocation {
+  return location !== undefined && location !== "inbox" && location !== "sentItems";
+}
+
 export interface Message {
   readonly id: string;
   readonly source: MessageSource;
@@ -57,6 +81,17 @@ export interface Message {
   readonly senderType?: SenderType;
   // Tri-state owner flag: absent = unknown, false = a real "not the owner".
   readonly byOwner?: boolean;
+  // Jarvis D (Outlook only). isRead above is the read state.
+  readonly flagStatus?: FlagStatus;
+  readonly importance?: Importance;
+  // Present when the payload carried the list; [] = known none.
+  readonly categories?: readonly string[];
+  readonly location?: MailLocation;
+  // Set only on tombstones: when the lake saw the mail leave.
+  readonly locationChangedAt?: Date;
+  // Write-only on the SQLite store (lookup key, never read back into a
+  // Message); the in-memory fake keeps it as given.
+  readonly internetMessageId?: string;
 }
 
 export interface SyncStateEntry {
@@ -105,6 +140,8 @@ export interface ThreadSummary {
   readonly messageCount: number;
   readonly newestSentAt: Date;
   readonly oldestSentAt: Date;
+  // Jarvis D: tombstone rows of the thread, only when > 0.
+  readonly removedMessageCount?: number;
 }
 
 export interface AccountRecord {

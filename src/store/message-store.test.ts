@@ -3,6 +3,7 @@ import { InMemoryMessageStore } from "../testing/in-memory-message-store.js";
 import { composeRecentItems } from "./message-store.js";
 import { runMessageStoreContract } from "./message-store-contract.js";
 import { runThreadNavigationContract } from "./thread-navigation-contract.js";
+import { runMailStateContract } from "./mail-state-contract.js";
 
 runMessageStoreContract("InMemoryMessageStore", () => {
   const store = new InMemoryMessageStore();
@@ -13,6 +14,10 @@ runMessageStoreContract("InMemoryMessageStore", () => {
 });
 
 runThreadNavigationContract("InMemoryMessageStore", () => ({
+  store: new InMemoryMessageStore(),
+}));
+
+runMailStateContract("InMemoryMessageStore", () => ({
   store: new InMemoryMessageStore(),
 }));
 

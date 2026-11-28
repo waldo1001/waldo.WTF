@@ -23,6 +23,10 @@ import {
   type UpsertResult,
   type UpsertTranscriptInput,
   type MarkTeamsOwnerOptions,
+  type MailStateFields,
+  type MessageStatePatch,
+  type OutlookStub,
+  type TombstoneInput,
 } from "../store/message-store.js";
 import {
   buildSteeringPredicate,
@@ -49,10 +53,14 @@ import type {
   TranscriptSearchHit,
   TranscriptStatus,
 } from "../store/types.js";
+import { isRemovedLocation } from "../store/types.js";
 
 export type InMemoryMessageStoreCall =
   | { method: "upsertMessages"; messages: readonly Message[] }
   | { method: "deleteMessages"; ids: readonly string[] }
+  | { method: "patchMessageState"; id: string; patch: MessageStatePatch }
+  | { method: "tombstoneMessage"; input: TombstoneInput }
+  | { method: "listOutlookStubs"; account: string; limit: number }
   | { method: "getSyncState"; account: string; source: MessageSource }
   | { method: "setSyncState"; entry: SyncStateEntry }
   | { method: "appendSyncLog"; entry: SyncLogEntry }
@@ -177,6 +185,25 @@ export class InMemoryMessageStore implements MessageStore {
       if (this.messages.has(m.id)) updated++;
       else added++;
       this.messages.set(m.id, normalizeOwner(m));
+      // Mirrors SqliteMessageStore: a live Outlook upsert supersedes the
+      // tombstone of the same mail (moved back, new Graph id).
+      if (
+        m.source === "outlook" &&
+        m.internetMessageId !== undefined &&
+        !isRemovedLocation(m.location) &&
+        m.location !== undefined
+      ) {
+        for (const other of [...this.messages.values()]) {
+          if (
+            other.id !== m.id &&
+            other.account === m.account &&
+            other.internetMessageId === m.internetMessageId &&
+            isRemovedLocation(other.location)
+          ) {
+            this.messages.delete(other.id);
+          }
+        }
+      }
     }
     return { added, updated };
   }
@@ -308,6 +335,7 @@ export class InMemoryMessageStore implements MessageStore {
       if (byOwner !== undefined && m.byOwner !== byOwner) continue;
       if (recipientNeedle !== undefined && !hasRecipient(m, recipientNeedle)) continue;
       if (opts?.excludeSystemEvents === true && isSystemEvent(m)) continue;
+      if (opts?.includeRemoved !== true && isRemovedLocation(m.location)) continue;
       if (predicate.matches(m)) {
         mutedCount++;
         continue;
@@ -456,10 +484,11 @@ export class InMemoryMessageStore implements MessageStore {
     this.calls.push({ method: "getThreadWindow", opts });
     const limit = opts.limit ?? DEFAULT_GET_THREAD_LIMIT;
     const allRows = this.threadRows(opts.threadId);
-    const rows =
-      opts.excludeSystemEvents === true
-        ? allRows.filter((m) => !isSystemEvent(m))
-        : allRows;
+    const rows = allRows.filter(
+      (m) =>
+        !(opts.excludeSystemEvents === true && isSystemEvent(m)) &&
+        !(opts.excludeRemoved === true && isRemovedLocation(m.location)),
+    );
     const t = (m: Message): number => m.sentAt.getTime();
     const a = opts.anchor;
     let slice: Message[];
@@ -553,10 +582,12 @@ export class InMemoryMessageStore implements MessageStore {
     const first = rows[0];
     const last = rows[rows.length - 1];
     if (first === undefined || last === undefined) return null;
+    const removed = rows.filter((m) => isRemovedLocation(m.location)).length;
     return {
       messageCount: rows.length,
       oldestSentAt: first.sentAt,
       newestSentAt: last.sentAt,
+      ...(removed > 0 && { removedMessageCount: removed }),
     };
   }
 
@@ -583,6 +614,7 @@ export class InMemoryMessageStore implements MessageStore {
         (x, y) => distance(x) - distance(y) || compareIds(x.id, y.id),
       )[0]!;
       const conversationIndex = conversationIndexFromRawJson(nearest.rawJson);
+      const removed = rows.filter((m) => isRemovedLocation(m.location)).length;
       out.push({
         threadId,
         ...(nearest.threadName !== undefined && { threadName: nearest.threadName }),
@@ -594,6 +626,7 @@ export class InMemoryMessageStore implements MessageStore {
         nearestMessageId: nearest.id,
         nearestSentAt: nearest.sentAt,
         byOwnerCount: rows.filter((m) => m.byOwner === true).length,
+        ...(removed > 0 && { removedMessageCount: removed }),
         ...(conversationIndex !== undefined && { conversationIndex }),
       });
     }
@@ -637,7 +670,13 @@ export class InMemoryMessageStore implements MessageStore {
     }
     const out: ThreadSummary[] = [];
     for (const g of groups.values()) {
-      const sorted = g.messages
+      const removed = g.messages.filter((m) => isRemovedLocation(m.location)).length;
+      const counted =
+        opts.includeRemoved === true
+          ? g.messages
+          : g.messages.filter((m) => !isRemovedLocation(m.location));
+      if (counted.length === 0) continue;
+      const sorted = counted
         .slice()
         .sort((a, b) => {
           const t = b.sentAt.getTime() - a.sentAt.getTime();
@@ -655,10 +694,76 @@ export class InMemoryMessageStore implements MessageStore {
         messageCount: sorted.length,
         newestSentAt: latest.sentAt,
         oldestSentAt: oldest.sentAt,
+        ...(removed > 0 && { removedMessageCount: removed }),
       });
     }
     out.sort((a, b) => b.newestSentAt.getTime() - a.newestSentAt.getTime());
     return out;
+  }
+
+  async patchMessageState(id: string, patch: MessageStatePatch): Promise<boolean> {
+    this.calls.push({ method: "patchMessageState", id, patch });
+    const m = this.messages.get(id);
+    if (m === undefined) return false;
+    const patchObj = JSON.parse(patch.rawJsonPatch) as unknown;
+    const base = parseJsonOrUndefined(m.rawJson);
+    const rawJson = JSON.stringify(
+      base === undefined ? patchObj : mergePatch(base, patchObj),
+    );
+    this.messages.set(id, {
+      ...applyState(m, patch),
+      rawJson,
+      importedAt: patch.importedAt,
+    });
+    return true;
+  }
+
+  async tombstoneMessage(input: TombstoneInput): Promise<boolean> {
+    this.calls.push({ method: "tombstoneMessage", input });
+    const m = this.messages.get(input.id);
+    if (m === undefined) return false;
+    const { bodyHtml: _html, ...rest } = applyState(m, input.state ?? {});
+    const raw = parseJsonOrUndefined(m.rawJson);
+    let rawJson = m.rawJson;
+    if (raw !== undefined && typeof raw === "object" && raw !== null && !Array.isArray(raw)) {
+      const { body: _b, uniqueBody: _u, ...slim } = raw as Record<string, unknown>;
+      rawJson = JSON.stringify(slim);
+    }
+    this.messages.set(input.id, {
+      ...rest,
+      ...(rawJson !== undefined && { rawJson }),
+      location: input.location,
+      locationChangedAt: input.at,
+    });
+    return true;
+  }
+
+  async getInternetMessageIds(
+    ids: readonly string[],
+  ): Promise<ReadonlyMap<string, string | undefined>> {
+    const out = new Map<string, string | undefined>();
+    for (const id of ids) {
+      const m = this.messages.get(id);
+      if (m !== undefined) out.set(id, m.internetMessageId);
+    }
+    return out;
+  }
+
+  async listOutlookStubs(account: string, limit: number): Promise<readonly OutlookStub[]> {
+    this.calls.push({ method: "listOutlookStubs", account, limit });
+    const out: Message[] = [];
+    for (const m of this.messages.values()) {
+      if (m.account !== account || m.source !== "outlook") continue;
+      if (m.threadId !== undefined || m.senderEmail !== undefined) continue;
+      if (isRemovedLocation(m.location) || m.rawJson === undefined) continue;
+      const raw = parseJsonOrUndefined(m.rawJson) as { receivedDateTime?: unknown } | undefined;
+      if (raw?.receivedDateTime !== undefined) continue;
+      out.push(m);
+    }
+    out.sort(
+      (a, b) => a.importedAt.getTime() - b.importedAt.getTime() || compareIds(a.id, b.id),
+    );
+    return out.slice(0, limit).map((m) => ({ id: m.id, nativeId: m.nativeId }));
   }
 
   async getRecentMessages(
@@ -678,6 +783,7 @@ export class InMemoryMessageStore implements MessageStore {
       if (sources !== null && !sources.has(m.source)) continue;
       if (accounts !== null && !accounts.has(m.account)) continue;
       if (opts.excludeSystemEvents === true && isSystemEvent(m)) continue;
+      if (opts.includeRemoved !== true && isRemovedLocation(m.location)) continue;
       if (predicate.matches(m)) {
         mutedCount++;
         continue;
@@ -887,4 +993,40 @@ function compareThreadOrder(
 // Jarvis C: mirrors the SQLite store's `sender_type IS NOT 'system'`.
 function isSystemEvent(m: Message): boolean {
   return m.senderType === "system";
+}
+
+// Jarvis D helpers mirroring the SQLite store's STATE_SET_SQL / json_patch.
+function applyState(m: Message, st: MailStateFields): Message {
+  return {
+    ...m,
+    ...(st.isRead !== undefined && { isRead: st.isRead }),
+    ...(st.flagStatus !== undefined && { flagStatus: st.flagStatus }),
+    ...(st.importance !== undefined && { importance: st.importance }),
+    ...(st.categories !== undefined && { categories: st.categories }),
+  };
+}
+
+function parseJsonOrUndefined(raw: string | undefined): unknown {
+  if (raw === undefined) return undefined;
+  try {
+    return JSON.parse(raw) as unknown;
+  } catch {
+    return undefined;
+  }
+}
+
+// RFC 7396 JSON merge patch (what SQLite's json_patch implements).
+function mergePatch(target: unknown, patch: unknown): unknown {
+  if (typeof patch !== "object" || patch === null || Array.isArray(patch)) {
+    return patch;
+  }
+  const base =
+    typeof target === "object" && target !== null && !Array.isArray(target)
+      ? { ...(target as Record<string, unknown>) }
+      : {};
+  for (const [k, v] of Object.entries(patch as Record<string, unknown>)) {
+    if (v === null) delete base[k];
+    else base[k] = mergePatch(base[k], v);
+  }
+  return base;
 }

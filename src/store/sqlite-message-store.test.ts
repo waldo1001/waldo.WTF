@@ -2,6 +2,7 @@ import Database from "better-sqlite3";
 import { describe, expect, it } from "vitest";
 import { runMessageStoreContract } from "./message-store-contract.js";
 import { runThreadNavigationContract } from "./thread-navigation-contract.js";
+import { runMailStateContract } from "./mail-state-contract.js";
 import { SqliteMessageStore } from "./sqlite-message-store.js";
 import type { Message } from "./types.js";
 
@@ -36,6 +37,10 @@ runMessageStoreContract("SqliteMessageStore", () => {
 });
 
 runThreadNavigationContract("SqliteMessageStore", () => ({
+  store: new SqliteMessageStore(new Database(":memory:")),
+}));
+
+runMailStateContract("SqliteMessageStore", () => ({
   store: new SqliteMessageStore(new Database(":memory:")),
 }));
 
@@ -413,5 +418,67 @@ describe("SqliteMessageStore thread window query plans (jarvis B)", () => {
         2,
       ),
     ).toMatch(/idx_messages_account_subject_key/);
+  });
+});
+
+describe("SqliteMessageStore mail state does not touch FTS (Jarvis D)", () => {
+  const seedMail = (): Message =>
+    baseMsg("outlook:a@example.test:fts-1", {
+      threadId: "conv-fts",
+      threadName: "Budget",
+      body: "quarterly budget",
+      bodyHtml: "<p>quarterly budget</p>",
+      rawJson: JSON.stringify({ receivedDateTime: "2026-04-13T10:00:00Z", body: { content: "x" } }),
+      location: "inbox",
+    });
+
+  const setup = async () => {
+    const db = new Database(":memory:");
+    const store = new SqliteMessageStore(db);
+    await store.upsertMessages([seedMail()]);
+    const totalChanges = () =>
+      (db.prepare("SELECT total_changes() AS n").get() as { n: number }).n;
+    const hits = () =>
+      (db.prepare("SELECT count(*) AS n FROM messages_fts WHERE messages_fts MATCH 'quarterly'").get() as { n: number }).n;
+    return { store, totalChanges, hits };
+  };
+
+  it("a state-only patch writes one row and does not reindex FTS", async () => {
+    const { store, totalChanges, hits } = await setup();
+    const before = totalChanges();
+    await store.patchMessageState("outlook:a@example.test:fts-1", {
+      isRead: true,
+      rawJsonPatch: JSON.stringify({ isRead: true }),
+      importedAt: new Date("2026-04-14T00:00:00Z"),
+    });
+    expect(totalChanges() - before).toBe(1);
+    expect(hits()).toBe(1);
+  });
+
+  it("tombstoning writes one row, does not reindex FTS and the plain body stays searchable", async () => {
+    const { store, totalChanges, hits } = await setup();
+    const before = totalChanges();
+    await store.tombstoneMessage({
+      id: "outlook:a@example.test:fts-1",
+      location: "archive",
+      at: new Date("2026-04-14T00:00:00Z"),
+    });
+    expect(totalChanges() - before).toBe(1);
+    expect(hits()).toBe(1);
+    const r = await store.searchMessages("quarterly", 5, { includeRemoved: true });
+    expect(r.hits).toHaveLength(1);
+  });
+
+  it("never reads internet_message_id back into a Message (write-only lookup key)", async () => {
+    const db = new Database(":memory:");
+    const store = new SqliteMessageStore(db);
+    await store.upsertMessages([{ ...seedMail(), internetMessageId: "<x@example.test>" }]);
+    const m = await store.getMessage("outlook:a@example.test:fts-1");
+    expect(m?.internetMessageId).toBeUndefined();
+    expect(
+      (await store.getInternetMessageIds(["outlook:a@example.test:fts-1"])).get(
+        "outlook:a@example.test:fts-1",
+      ),
+    ).toBe("<x@example.test>");
   });
 });
