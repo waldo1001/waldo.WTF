@@ -653,6 +653,45 @@ describe("runCli", () => {
     expect(prints.some((p) => p.includes("42"))).toBe(true);
   });
 
+  it("dispatches --backfill-teams-content to the injected impl and prints counts (Jarvis C)", async () => {
+    const prints: string[] = [];
+    let captured: { dbPath: string; dryRun: boolean } | undefined;
+    const result = await runCli(["--backfill-teams-content"], {
+      env: ENV,
+      loadDotenv: false,
+      print: (m) => prints.push(m),
+      backfillTeamsContentImpl: async (dbPath, opts) => {
+        captured = { dbPath, dryRun: opts.dryRun === true };
+        return { scanned: 900, updated: 812, fallbacks: 3 };
+      },
+    });
+    expect(result).toEqual({
+      mode: "backfill-teams-content",
+      scanned: 900,
+      updated: 812,
+      fallbacks: 3,
+    });
+    expect(captured?.dbPath).toMatch(/lake\.db$/);
+    expect(captured?.dryRun).toBe(false);
+    expect(prints.some((p) => p.includes("900") && p.includes("812") && p.includes("3"))).toBe(true);
+  });
+
+  it("dispatches --backfill-teams-content --dry-run and says so", async () => {
+    const prints: string[] = [];
+    let dryRun: boolean | undefined;
+    await runCli(["--backfill-teams-content", "--dry-run"], {
+      env: ENV,
+      loadDotenv: false,
+      print: (m) => prints.push(m),
+      backfillTeamsContentImpl: async (_dbPath, opts) => {
+        dryRun = opts.dryRun === true;
+        return { scanned: 1, updated: 1, fallbacks: 0 };
+      },
+    });
+    expect(dryRun).toBe(true);
+    expect(prints.some((p) => p.includes("dry-run"))).toBe(true);
+  });
+
   it("dispatches --repair-transcript-linkage to the injected impl and prints counts", async () => {
     const prints: string[] = [];
     let captured: { dbPath: string; dryRun: boolean } | undefined;

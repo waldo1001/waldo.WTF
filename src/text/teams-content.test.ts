@@ -66,6 +66,12 @@ describe("teamsBodyText", () => {
     );
   });
 
+  it("renders an inline video as [video] and lists it as kind other", () => {
+    const p = html('<div><video src="https://example.test/clip"></video></div>');
+    expect(teamsBodyText(p)).toBe("[video]");
+    expect(teamsAttachments(p)).toEqual([{ kind: "other" }]);
+  });
+
   it("renders an emoji tag as its alt text and drops an emoji without alt", () => {
     expect(
       teamsBodyText(html('ok <emoji id="smile" alt="🙂" title="Smile"></emoji>!')),

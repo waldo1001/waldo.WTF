@@ -113,6 +113,7 @@ function toAttachment(v: unknown): RawAttachment | undefined {
 }
 
 const IMAGE_MARKER = "[image]";
+const VIDEO_MARKER = "[video]";
 
 function marker(a: TeamsAttachment): string {
   switch (a.kind) {
@@ -160,6 +161,10 @@ function analyse(p: TeamsPayload): Analysis {
         if (tag === "img") {
           ordered.push({ kind: "image" });
           return IMAGE_MARKER;
+        }
+        if (tag === "video") {
+          ordered.push({ kind: "other" });
+          return VIDEO_MARKER;
         }
         if (tag === "emoji") return attr("alt") ?? "";
         if (tag === "attachment") {

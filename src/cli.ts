@@ -90,6 +90,17 @@ export interface RepairTranscriptLinkageResult {
   readonly cancelledTranscriptsRemoved: number;
 }
 
+export interface BackfillTeamsContentCliResult {
+  readonly scanned: number;
+  readonly updated: number;
+  readonly fallbacks: number;
+}
+
+export type BackfillTeamsContentImpl = (
+  dbPath: string,
+  opts: { readonly dryRun?: boolean },
+) => Promise<BackfillTeamsContentCliResult>;
+
 export type RepairTranscriptLinkageImpl = (
   dbPath: string,
   opts: { readonly dryRun?: boolean },
@@ -236,6 +247,7 @@ export interface RunCliOptions extends AddAccountOptions {
   readonly steerImpl?: SteerImpl;
   readonly rethreadWhatsAppImpl?: RethreadWhatsAppImpl;
   readonly repairTranscriptLinkageImpl?: RepairTranscriptLinkageImpl;
+  readonly backfillTeamsContentImpl?: BackfillTeamsContentImpl;
   readonly vivaImpl?: VivaImpl;
   readonly teamsImpl?: TeamsImpl;
   readonly calendarAccountStore?: CalendarAccountStore;
@@ -260,6 +272,12 @@ export type RunCliResult =
       readonly chatIdsBackfilled: number;
       readonly chatIdsSkipped: number;
       readonly cancelledTranscriptsRemoved: number;
+    }
+  | {
+      readonly mode: "backfill-teams-content";
+      readonly scanned: number;
+      readonly updated: number;
+      readonly fallbacks: number;
     }
   | {
       readonly mode: "import-whatsapp";
@@ -307,6 +325,7 @@ const BOOLEAN_FLAGS = new Set([
   "--import-whatsapp",
   "--rethread-whatsapp",
   "--repair-transcript-linkage",
+  "--backfill-teams-content",
   "--dry-run",
   "--steer-list",
   "--viva-list",
@@ -418,7 +437,7 @@ function parseArgv(argv: readonly string[]): {
       continue;
     }
     throw new CliUsageError(
-      `Unknown flag: ${a}. Usage: waldo-wtf [--add-account | --backfill-bodies | --import-whatsapp | --steer-* | --viva-* | --teams-* | --teams-admin-consent | --calendar-enable | --calendar-disable | --calendar-list | --calendar-resync | --transcripts-enable | --transcripts-disable | --list-oauth-clients | --revoke-oauth-client <id>]`,
+      `Unknown flag: ${a}. Usage: waldo-wtf [--add-account | --backfill-bodies | --backfill-teams-content [--dry-run] | --import-whatsapp | --steer-* | --viva-* | --teams-* | --teams-admin-consent | --calendar-enable | --calendar-disable | --calendar-list | --calendar-resync | --transcripts-enable | --transcripts-disable | --list-oauth-clients | --revoke-oauth-client <id>]`,
     );
   }
   return { boolean, values };
@@ -938,6 +957,36 @@ async function realRepairTranscriptLinkage(
       db,
       opts.dryRun === true ? { dryRun: true } : {},
     );
+    db.pragma("wal_checkpoint(TRUNCATE)");
+    return r;
+  } finally {
+    db.close();
+  }
+}
+
+async function realBackfillTeamsContent(
+  dbPath: string,
+  opts: { readonly dryRun?: boolean },
+): Promise<BackfillTeamsContentCliResult> {
+  const { default: Database } = await import("better-sqlite3");
+  const { applyMigrations } = await import("./store/schema.js");
+  const { backfillTeamsContent } = await import(
+    "./store/backfill-teams-content.js"
+  );
+  const db = new Database(dbPath);
+  try {
+    db.pragma("journal_mode = WAL");
+    applyMigrations(db);
+    const started = Date.now();
+    const r = backfillTeamsContent({
+      db,
+      ...(opts.dryRun === true && { dryRun: true }),
+      onProgress: (n) => {
+        const secs = ((Date.now() - started) / 1000).toFixed(1);
+        process.stdout.write(`  scanned ${n} Teams rows (${secs}s)\r`);
+      },
+    });
+    process.stdout.write("\n");
     db.pragma("wal_checkpoint(TRUNCATE)");
     return r;
   } finally {
@@ -2155,6 +2204,24 @@ export async function runCli(
       chatIdsBackfilled: result.chatIdsBackfilled,
       chatIdsSkipped: result.chatIdsSkipped,
       cancelledTranscriptsRemoved: result.cancelledTranscriptsRemoved,
+    };
+  }
+  if (parsed.boolean.has("--backfill-teams-content")) {
+    const env = resolveEnv(opts);
+    const config = loadConfig(env);
+    /* v8 ignore next -- default console.log only in production @preserve */
+    const print: PrintFn = opts.print ?? ((m) => console.log(m));
+    const impl = opts.backfillTeamsContentImpl ?? realBackfillTeamsContent;
+    const dryRun = parsed.boolean.has("--dry-run");
+    const result = await impl(config.dbPath, { dryRun });
+    print(
+      `backfill-teams-content ${dryRun ? "(dry-run, nothing written) " : ""}complete: ${result.scanned} Teams row(s) scanned, ${result.updated} body(ies) ${dryRun ? "would be " : ""}updated, ${result.fallbacks} unparseable payload(s) fell back to body_html`,
+    );
+    return {
+      mode: "backfill-teams-content",
+      scanned: result.scanned,
+      updated: result.updated,
+      fallbacks: result.fallbacks,
     };
   }
   if (parsed.boolean.has("--backfill-bodies")) {
