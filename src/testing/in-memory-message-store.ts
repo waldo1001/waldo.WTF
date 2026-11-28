@@ -17,6 +17,7 @@ import {
   type TranscriptWithSegments,
   type UpsertResult,
   type UpsertTranscriptInput,
+  type MarkTeamsOwnerOptions,
 } from "../store/message-store.js";
 import {
   buildSteeringPredicate,
@@ -50,6 +51,8 @@ export type InMemoryMessageStoreCall =
   | { method: "appendSyncLog"; entry: SyncLogEntry }
   | { method: "upsertAccount"; account: AccountRecord }
   | { method: "listAccounts" }
+  | { method: "setAccountOwnerObjectId"; username: string; ownerObjectId: string }
+  | { method: "markTeamsOwner"; opts: MarkTeamsOwnerOptions }
   | {
       method: "searchMessages";
       query: string;
@@ -117,6 +120,7 @@ export class InMemoryMessageStore implements MessageStore {
   private readonly messages = new Map<string, Message>();
   private readonly syncState = new Map<string, SyncStateEntry>();
   private readonly accounts = new Map<string, AccountRecord>();
+  private readonly ownerIds = new Map<string, string>();
   private readonly chatCursors = new Map<string, ChatCursorEntry>();
   private readonly events = new Map<string, CalendarEvent>();
   private readonly transcripts = new Map<string, TranscriptWithSegments>();
@@ -162,7 +166,7 @@ export class InMemoryMessageStore implements MessageStore {
     for (const m of messages) {
       if (this.messages.has(m.id)) updated++;
       else added++;
-      this.messages.set(m.id, m);
+      this.messages.set(m.id, normalizeOwner(m));
     }
     return { added, updated };
   }
@@ -211,6 +215,39 @@ export class InMemoryMessageStore implements MessageStore {
     });
   }
 
+  async setAccountOwnerObjectId(
+    username: string,
+    ownerObjectId: string,
+  ): Promise<void> {
+    this.calls.push({ method: "setAccountOwnerObjectId", username, ownerObjectId });
+    if (this.accounts.has(username)) this.ownerIds.set(username, ownerObjectId);
+  }
+
+  async getAccountOwnerObjectId(username: string): Promise<string | undefined> {
+    return this.ownerIds.get(username);
+  }
+
+  async markTeamsOwner(opts: MarkTeamsOwnerOptions): Promise<number> {
+    this.calls.push({ method: "markTeamsOwner", opts });
+    let changed = 0;
+    for (const m of this.messages.values()) {
+      if (
+        m.account !== opts.account ||
+        m.source !== opts.source ||
+        m.senderType !== "user" ||
+        m.senderId === undefined ||
+        m.byOwner !== undefined
+      ) {
+        continue;
+      }
+      const mine = m.senderId === opts.ownerSenderId;
+      const { fromMe: _drop, ...rest } = m;
+      this.messages.set(m.id, { ...rest, byOwner: mine, ...(mine && { fromMe: true }) });
+      changed++;
+    }
+    return changed;
+  }
+
   async searchMessages(
     query: string,
     limit: number,
@@ -228,7 +265,11 @@ export class InMemoryMessageStore implements MessageStore {
     const senderNameNeedle = opts?.senderName?.toLowerCase();
     const afterMs = opts?.after?.getTime();
     const beforeMs = opts?.before?.getTime();
+    const byOwner = opts?.byOwner;
+    const recipientNeedle = opts?.recipientEmail?.toLowerCase();
     const hasStructuredFilter =
+      byOwner !== undefined ||
+      recipientNeedle !== undefined ||
       senderEmailNeedle !== undefined ||
       senderNameNeedle !== undefined ||
       afterMs !== undefined ||
@@ -254,6 +295,8 @@ export class InMemoryMessageStore implements MessageStore {
       }
       if (afterMs !== undefined && m.sentAt.getTime() < afterMs) continue;
       if (beforeMs !== undefined && m.sentAt.getTime() >= beforeMs) continue;
+      if (byOwner !== undefined && m.byOwner !== byOwner) continue;
+      if (recipientNeedle !== undefined && !hasRecipient(m, recipientNeedle)) continue;
       if (predicate.matches(m)) {
         mutedCount++;
         continue;
@@ -633,4 +676,19 @@ export class InMemoryMessageStore implements MessageStore {
       segments: [],
     });
   }
+}
+
+// Mirrors SqliteMessageStore.toRow: fromMe and byOwner describe the same
+// fact (from_me = sent_by_owner = 1). Applied on upsert only; seeded rows are
+// kept verbatim so tests can model pre-migration data.
+function normalizeOwner(m: Message): Message {
+  if (m.byOwner === true && m.fromMe !== true) return { ...m, fromMe: true };
+  if (m.fromMe === true && m.byOwner === undefined) return { ...m, byOwner: true };
+  return m;
+}
+
+function hasRecipient(m: Message, needle: string): boolean {
+  const r = m.recipients;
+  if (r === undefined) return false;
+  return [...r.to, ...r.cc, ...r.bcc].some((x) => x.email.toLowerCase() === needle);
 }

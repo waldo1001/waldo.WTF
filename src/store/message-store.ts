@@ -178,6 +178,16 @@ export interface SearchMessagesOptions {
   readonly senderName?: string;
   readonly after?: Date;
   readonly before?: Date;
+  // true / false match only rows whose owner flag is known.
+  readonly byOwner?: boolean;
+  // Case-insensitive exact match on any To / Cc / Bcc address.
+  readonly recipientEmail?: string;
+}
+
+export interface MarkTeamsOwnerOptions {
+  readonly account: string;
+  readonly source: "teams" | "teams-channel";
+  readonly ownerSenderId: string;
 }
 
 export interface SearchMessagesResult {
@@ -219,6 +229,13 @@ export interface MessageStore {
   appendSyncLog(entry: SyncLogEntry): Promise<void>;
   upsertAccount(account: AccountRecord): Promise<void>;
   listAccounts(): Promise<readonly AccountRecord[]>;
+  // Owner Entra object id, persisted for read-time owner checks (reactions).
+  // Only updates an existing accounts row; never exposed via listAccounts.
+  setAccountOwnerObjectId(username: string, ownerObjectId: string): Promise<void>;
+  getAccountOwnerObjectId(username: string): Promise<string | undefined>;
+  // Resolve the owner flag for Teams user rows whose flag is still unknown.
+  // Returns the number of rows changed.
+  markTeamsOwner(opts: MarkTeamsOwnerOptions): Promise<number>;
   searchMessages(
     query: string,
     limit: number,

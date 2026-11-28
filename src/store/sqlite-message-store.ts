@@ -11,6 +11,7 @@ import {
   type GetRecentMessagesResult,
   type GetThreadOptions,
   type ListThreadSummariesOptions,
+  type MarkTeamsOwnerOptions,
   type MessageStore,
   type SearchMessagesOptions,
   type SearchMessagesResult,
@@ -35,7 +36,9 @@ import type {
   EventKey,
   EventResponseStatus,
   Message,
+  MessageRecipients,
   MessageSource,
+  SenderType,
   SyncLogEntry,
   SyncLogSource,
   SyncStateEntry,
@@ -66,6 +69,10 @@ interface MessageRow {
   reply_to_id: string | null;
   mentions_json: string | null;
   from_me: number;
+  sender_id: string | null;
+  sender_type: string | null;
+  sent_by_owner: number | null;
+  recipients_json: string | null;
 }
 
 interface SyncStateRow {
@@ -180,12 +187,14 @@ export class SqliteMessageStore implements MessageStore {
         id, source, account, native_id,
         thread_id, thread_name, sender_name, sender_email,
         sent_at, imported_at, is_read, body, body_html, raw_json,
-        chat_type, reply_to_id, mentions_json, from_me
+        chat_type, reply_to_id, mentions_json, from_me,
+        sender_id, sender_type, sent_by_owner, recipients_json
       ) VALUES (
         @id, @source, @account, @native_id,
         @thread_id, @thread_name, @sender_name, @sender_email,
         @sent_at, @imported_at, @is_read, @body, @body_html, @raw_json,
-        @chat_type, @reply_to_id, @mentions_json, @from_me
+        @chat_type, @reply_to_id, @mentions_json, @from_me,
+        @sender_id, @sender_type, @sent_by_owner, @recipients_json
       )
       ON CONFLICT(id) DO UPDATE SET
         source = excluded.source,
@@ -204,7 +213,11 @@ export class SqliteMessageStore implements MessageStore {
         chat_type = excluded.chat_type,
         reply_to_id = excluded.reply_to_id,
         mentions_json = excluded.mentions_json,
-        from_me = excluded.from_me
+        from_me = excluded.from_me,
+        sender_id = excluded.sender_id,
+        sender_type = excluded.sender_type,
+        sent_by_owner = excluded.sent_by_owner,
+        recipients_json = excluded.recipients_json
     `);
     this.deleteStmt = db.prepare("DELETE FROM messages WHERE id = ?");
     this.getSyncStmt = db.prepare(
@@ -676,6 +689,38 @@ export class SqliteMessageStore implements MessageStore {
     }));
   }
 
+  async setAccountOwnerObjectId(
+    username: string,
+    ownerObjectId: string,
+  ): Promise<void> {
+    this.db
+      .prepare(
+        "UPDATE accounts SET owner_object_id = ? WHERE username = ? AND owner_object_id IS NOT ?",
+      )
+      .run(ownerObjectId, username, ownerObjectId);
+  }
+
+  async getAccountOwnerObjectId(username: string): Promise<string | undefined> {
+    const row = this.db
+      .prepare("SELECT owner_object_id FROM accounts WHERE username = ?")
+      .get(username) as { owner_object_id: string | null } | undefined;
+    return row?.owner_object_id ?? undefined;
+  }
+
+  async markTeamsOwner(opts: MarkTeamsOwnerOptions): Promise<number> {
+    const r = this.db
+      .prepare(
+        `UPDATE messages
+         SET sent_by_owner = (sender_id = @owner),
+             from_me = (sender_id = @owner)
+         WHERE account = @account AND source = @source
+           AND sender_type = 'user' AND sender_id IS NOT NULL
+           AND sent_by_owner IS NULL`,
+      )
+      .run({ owner: opts.ownerSenderId, account: opts.account, source: opts.source });
+    return r.changes;
+  }
+
   async getChatCursor(
     account: string,
     chatId: string,
@@ -713,7 +758,8 @@ export class SqliteMessageStore implements MessageStore {
       SELECT id, source, account, native_id,
              thread_id, thread_name, sender_name, sender_email,
              sent_at, imported_at, is_read, body, body_html, raw_json,
-             chat_type, reply_to_id, mentions_json, from_me
+             chat_type, reply_to_id, mentions_json, from_me,
+             sender_id, sender_type, sent_by_owner, recipients_json
       FROM messages
       WHERE thread_id = ?
       ORDER BY sent_at ASC, id ASC
@@ -723,7 +769,8 @@ export class SqliteMessageStore implements MessageStore {
       SELECT id, source, account, native_id,
              thread_id, thread_name, sender_name, sender_email,
              sent_at, imported_at, is_read, body, body_html, raw_json,
-             chat_type, reply_to_id, mentions_json, from_me
+             chat_type, reply_to_id, mentions_json, from_me,
+             sender_id, sender_type, sent_by_owner, recipients_json
       FROM (
         SELECT *
         FROM messages
@@ -821,7 +868,8 @@ export class SqliteMessageStore implements MessageStore {
       SELECT m.id, m.source, m.account, m.native_id,
              m.thread_id, m.thread_name, m.sender_name, m.sender_email,
              m.sent_at, m.imported_at, m.is_read, m.body, m.body_html, m.raw_json,
-             m.chat_type, m.reply_to_id, m.mentions_json, m.from_me
+             m.chat_type, m.reply_to_id, m.mentions_json, m.from_me,
+               m.sender_id, m.sender_type, m.sent_by_owner, m.recipients_json
       FROM messages m
       WHERE ${dataClauses.join(" AND ")}
       ORDER BY m.sent_at DESC, m.id DESC
@@ -990,6 +1038,7 @@ export class SqliteMessageStore implements MessageStore {
                m.thread_id, m.thread_name, m.sender_name, m.sender_email,
                m.sent_at, m.imported_at, m.is_read, m.body, m.body_html, m.raw_json,
                m.chat_type, m.reply_to_id, m.mentions_json, m.from_me,
+               m.sender_id, m.sender_type, m.sent_by_owner, m.recipients_json,
                snippet(messages_fts, 0, '[', ']', '…', 16) AS snippet,
                bm25(messages_fts) AS rank
         FROM messages_fts
@@ -1003,6 +1052,7 @@ export class SqliteMessageStore implements MessageStore {
                m.thread_id, m.thread_name, m.sender_name, m.sender_email,
                m.sent_at, m.imported_at, m.is_read, m.body, m.body_html, m.raw_json,
                m.chat_type, m.reply_to_id, m.mentions_json, m.from_me,
+               m.sender_id, m.sender_type, m.sent_by_owner, m.recipients_json,
                '' AS snippet,
                (-m.sent_at) AS rank
         FROM messages m
@@ -1079,6 +1129,17 @@ function buildStructuredFilterSql(
     clauses.push("m.sent_at < ?");
     params.push(opts.before.getTime());
   }
+  if (opts?.byOwner !== undefined) {
+    clauses.push("m.sent_by_owner = ?");
+    params.push(opts.byOwner ? 1 : 0);
+  }
+  if (opts?.recipientEmail !== undefined) {
+    // json_tree walks to/cc/bcc; "email" keys only occur on recipients.
+    clauses.push(
+      "m.recipients_json IS NOT NULL AND EXISTS (SELECT 1 FROM json_tree(m.recipients_json) t WHERE t.key = 'email' AND LOWER(t.value) = LOWER(?))",
+    );
+    params.push(opts.recipientEmail);
+  }
   return { clauses, params, hasAny: clauses.length > 0 };
 }
 
@@ -1103,6 +1164,7 @@ function parseMentions(raw: string | null): readonly string[] | undefined {
 
 function fromRow(r: MessageRow): Message {
   const mentions = parseMentions(r.mentions_json);
+  const recipients = parseRecipients(r.recipients_json);
   return {
     id: r.id,
     source: r.source as MessageSource,
@@ -1122,6 +1184,10 @@ function fromRow(r: MessageRow): Message {
     ...(r.reply_to_id !== null && { replyToId: r.reply_to_id }),
     ...(mentions !== undefined && { mentions }),
     ...(r.from_me === 1 && { fromMe: true as const }),
+    ...(recipients !== undefined && { recipients }),
+    ...(r.sender_id !== null && { senderId: r.sender_id }),
+    ...(r.sender_type !== null && { senderType: r.sender_type as SenderType }),
+    ...(r.sent_by_owner !== null && { byOwner: r.sent_by_owner === 1 }),
   };
 }
 
@@ -1144,8 +1210,30 @@ function toRow(m: Message): MessageRow {
     chat_type: nullable(m.chatType),
     reply_to_id: nullable(m.replyToId),
     mentions_json: m.mentions === undefined ? null : JSON.stringify(m.mentions),
-    from_me: m.fromMe === true ? 1 : 0,
+    // from_me mirrors (sent_by_owner = 1); a legacy caller that only sets
+    // fromMe: true is an owner row too.
+    from_me: m.fromMe === true || m.byOwner === true ? 1 : 0,
+    sender_id: nullable(m.senderId),
+    sender_type: nullable(m.senderType),
+    sent_by_owner:
+      m.byOwner !== undefined ? (m.byOwner ? 1 : 0) : m.fromMe === true ? 1 : null,
+    recipients_json: m.recipients === undefined ? null : JSON.stringify(m.recipients),
   };
+}
+
+function parseRecipients(raw: string | null): MessageRecipients | undefined {
+  if (raw === null) return undefined;
+  try {
+    const parsed = JSON.parse(raw) as Partial<MessageRecipients> | null;
+    if (parsed === null || typeof parsed !== "object") return undefined;
+    return {
+      to: Array.isArray(parsed.to) ? parsed.to : [],
+      cc: Array.isArray(parsed.cc) ? parsed.cc : [],
+      bcc: Array.isArray(parsed.bcc) ? parsed.bcc : [],
+    };
+  } catch {
+    return undefined;
+  }
 }
 
 function eventToRow(e: CalendarEvent): EventRow {

@@ -2228,4 +2228,129 @@ export function runMessageStoreContract(
       expect(got?.segments).toEqual([]);
     });
   });
+
+  describe(`MessageStore contract (${label}) / recipients + sender identity (Jarvis A)`, () => {
+    const OWNER = "00000000-0000-0000-0000-00000000000a";
+    const OTHER = "00000000-0000-0000-0000-00000000000b";
+    const since = new Date("2026-04-13T00:00:00Z");
+    const byId = async (store: MessageStore, id: string) =>
+      (await store.getRecentMessages({ since, limit: 50, includeMuted: true })).messages.find(
+        (m) => m.id === id,
+      );
+
+    it("round-trips recipients, senderId, senderType, byOwner (absent stays absent)", async () => {
+      const { store } = await factory();
+      await store.upsertMessages([
+        msg({
+          id: "r1",
+          recipients: {
+            to: [{ name: "Bob Example", email: "bob@example.test" }, { email: "carol@example.test" }],
+            cc: [],
+            bcc: [{ email: "erin@example.test" }],
+          },
+          byOwner: false,
+        }),
+        msg({
+          id: "t1",
+          source: "teams",
+          senderId: OTHER,
+          senderType: "user",
+          byOwner: false,
+        }),
+        msg({ id: "plain" }),
+      ]);
+      const r1 = await byId(store, "r1");
+      expect(r1?.recipients).toEqual({
+        to: [{ name: "Bob Example", email: "bob@example.test" }, { email: "carol@example.test" }],
+        cc: [],
+        bcc: [{ email: "erin@example.test" }],
+      });
+      expect(r1?.byOwner).toBe(false);
+      const t1 = await byId(store, "t1");
+      expect(t1).toMatchObject({ senderId: OTHER, senderType: "user", byOwner: false });
+      const plain = await byId(store, "plain");
+      expect(plain).toBeDefined();
+      for (const k of ["recipients", "senderId", "senderType", "byOwner", "fromMe"]) {
+        expect(k in (plain as object)).toBe(false);
+      }
+    });
+
+    it("byOwner true implies fromMe true, and legacy fromMe true implies byOwner true", async () => {
+      const { store } = await factory();
+      await store.upsertMessages([
+        msg({ id: "owner", source: "teams", byOwner: true }),
+        msg({ id: "legacy-sent", fromMe: true }),
+      ]);
+      expect(await byId(store, "owner")).toMatchObject({ byOwner: true, fromMe: true });
+      expect(await byId(store, "legacy-sent")).toMatchObject({ byOwner: true, fromMe: true });
+    });
+
+    it("searchMessages byOwner=true/false excludes unknown rows", async () => {
+      const { store } = await factory();
+      await store.upsertMessages([
+        msg({ id: "yes", byOwner: true }),
+        msg({ id: "no", byOwner: false }),
+        msg({ id: "unknown" }),
+      ]);
+      const t = await store.searchMessages("", 10, { byOwner: true });
+      expect(t.hits.map((h) => h.message.id)).toEqual(["yes"]);
+      const f = await store.searchMessages("", 10, { byOwner: false });
+      expect(f.hits.map((h) => h.message.id)).toEqual(["no"]);
+    });
+
+    it("searchMessages recipientEmail matches to/cc/bcc case-insensitively, not substrings", async () => {
+      const { store } = await factory();
+      const rec = (to: string[], cc: string[] = [], bcc: string[] = []) => ({
+        to: to.map((email) => ({ email })),
+        cc: cc.map((email) => ({ email })),
+        bcc: bcc.map((email) => ({ email })),
+      });
+      await store.upsertMessages([
+        msg({ id: "to", recipients: rec(["Bob@Example.test"]), sentAt: new Date("2026-04-13T10:03:00Z") }),
+        msg({ id: "cc", recipients: rec([], ["bob@example.test"]), sentAt: new Date("2026-04-13T10:02:00Z") }),
+        msg({ id: "bcc", recipients: rec([], [], ["bob@example.test"]), sentAt: new Date("2026-04-13T10:01:00Z") }),
+        msg({ id: "sub", recipients: rec(["notbob@example.test"]) }),
+        msg({ id: "none" }),
+      ]);
+      const r = await store.searchMessages("", 10, { recipientEmail: "BOB@example.test" });
+      expect(r.hits.map((h) => h.message.id)).toEqual(["to", "cc", "bcc"]);
+    });
+
+    it("setAccountOwnerObjectId / getAccountOwnerObjectId round-trip; listAccounts result has no owner field", async () => {
+      const { store } = await factory();
+      await store.upsertAccount({ username: "a@example.test", tenantId: "t", addedAt: since });
+      expect(await store.getAccountOwnerObjectId("a@example.test")).toBeUndefined();
+      await store.setAccountOwnerObjectId("a@example.test", OWNER);
+      expect(await store.getAccountOwnerObjectId("a@example.test")).toBe(OWNER);
+      // A later account upsert (every sync cycle) keeps the owner id.
+      await store.upsertAccount({ username: "a@example.test", tenantId: "t", addedAt: since });
+      expect(await store.getAccountOwnerObjectId("a@example.test")).toBe(OWNER);
+      const accounts = await store.listAccounts();
+      expect(accounts).toEqual([{ username: "a@example.test", tenantId: "t", addedAt: since }]);
+      expect(await store.getAccountOwnerObjectId("missing@example.test")).toBeUndefined();
+    });
+
+    it("markTeamsOwner sets byOwner + fromMe for matching senderId, false for others, only where unknown, returns count; second run returns 0", async () => {
+      const { store } = await factory();
+      await store.upsertMessages([
+        msg({ id: "mine", source: "teams", senderId: OWNER, senderType: "user" }),
+        msg({ id: "theirs", source: "teams", senderId: OTHER, senderType: "user" }),
+        msg({ id: "known", source: "teams", senderId: OWNER, senderType: "user", byOwner: false }),
+        msg({ id: "bot", source: "teams", senderId: OTHER, senderType: "application", byOwner: false }),
+        msg({ id: "chan", source: "teams-channel", senderId: OWNER, senderType: "user" }),
+        msg({ id: "other-acct", source: "teams", account: "b@example.test", senderId: OWNER, senderType: "user" }),
+      ]);
+      const n = await store.markTeamsOwner({ account: "a@example.test", source: "teams", ownerSenderId: OWNER });
+      expect(n).toBe(2);
+      expect(await byId(store, "mine")).toMatchObject({ byOwner: true, fromMe: true });
+      expect(await byId(store, "theirs")).toMatchObject({ byOwner: false });
+      expect((await byId(store, "theirs"))?.fromMe === true).toBe(false);
+      expect(await byId(store, "known")).toMatchObject({ byOwner: false });
+      expect((await byId(store, "chan"))?.byOwner).toBeUndefined();
+      expect((await byId(store, "other-acct"))?.byOwner).toBeUndefined();
+      expect(
+        await store.markTeamsOwner({ account: "a@example.test", source: "teams", ownerSenderId: OWNER }),
+      ).toBe(0);
+    });
+  });
 }

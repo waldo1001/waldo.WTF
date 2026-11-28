@@ -14,6 +14,24 @@ export type SyncLogSource = MessageSource | "transcripts";
 
 export type ChatType = "oneOnOne" | "group" | "channel";
 
+// Outlook recipient as stored in messages.recipients_json.
+export interface Recipient {
+  readonly name?: string;
+  readonly email: string;
+}
+
+// Present only when the stored Outlook payload carried the recipient lists;
+// absent = unknown. Empty arrays are "known and empty".
+export interface MessageRecipients {
+  readonly to: readonly Recipient[];
+  readonly cc: readonly Recipient[];
+  readonly bcc: readonly Recipient[];
+}
+
+// Teams sender kind: a person, a bot/connector, or a system event (the row
+// has eventDetail). Absent = unknown or not a Teams row.
+export type SenderType = "user" | "application" | "system";
+
 export interface Message {
   readonly id: string;
   readonly source: MessageSource;
@@ -33,6 +51,12 @@ export interface Message {
   readonly replyToId?: string;
   readonly mentions?: readonly string[];
   readonly fromMe?: boolean;
+  readonly recipients?: MessageRecipients;
+  // Teams: Entra object id (user) or app id (application).
+  readonly senderId?: string;
+  readonly senderType?: SenderType;
+  // Tri-state owner flag: absent = unknown, false = a real "not the owner".
+  readonly byOwner?: boolean;
 }
 
 export interface SyncStateEntry {
