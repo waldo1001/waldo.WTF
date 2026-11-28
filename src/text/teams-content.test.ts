@@ -209,9 +209,17 @@ describe("teamsAttachments", () => {
   it("omits absent name and contentType; an empty name counts as absent", () => {
     expect(
       teamsAttachments({
-        attachments: [{ id: "x", name: "" }, { id: "y", contentType: "tabReference", name: "T" }],
+        attachments: [
+          { id: "x", name: "" },
+          { id: "y", contentType: "tabReference", name: "T" },
+          { contentType: "reference", name: "No id.txt" },
+        ],
       }),
-    ).toEqual([{ kind: "other" }, { kind: "tab", name: "T", contentType: "tabReference" }]);
+    ).toEqual([
+      { kind: "other" },
+      { kind: "tab", name: "T", contentType: "tabReference" },
+      { kind: "file", name: "No id.txt", contentType: "reference" },
+    ]);
   });
 
   it("lists an attachment referenced twice only once", () => {
