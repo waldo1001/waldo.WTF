@@ -12,6 +12,7 @@ import type { Message } from "../../store/types.js";
 import { handleSearch } from "./search.js";
 import { handleGetThread } from "./get-thread.js";
 import { handleGetRecentActivity } from "./get-recent-activity.js";
+import { handleListAccounts } from "./list-accounts.js";
 
 const NOW = new Date("2026-04-13T12:00:00Z");
 
@@ -197,5 +198,91 @@ describe("pinned existing shapes: get_recent_activity", () => {
         },
       },
     ]);
+  });
+});
+
+// Plan C (Teams content): a Teams row whose raw payload carries no
+// attachments, no reactions and no eventDetail projects to exactly the shape
+// it had before, on all three tools, even when the owner id is known and
+// exclude_system_events is passed as false.
+const plainTeamsWithPayload: Message = {
+  ...legacyTeams,
+  rawJson: JSON.stringify({
+    id: "t1",
+    messageType: "message",
+    body: { contentType: "text", content: "pinned teams text" },
+    attachments: [],
+    reactions: [],
+    eventDetail: null,
+  }),
+};
+
+const teamsStore = async (): Promise<InMemoryMessageStore> => {
+  const store = storeWith([plainTeamsWithPayload]);
+  await store.upsertAccount({
+    username: "a@example.test",
+    addedAt: new Date("2026-04-01T00:00:00Z"),
+  });
+  await store.setAccountOwnerObjectId(
+    "a@example.test",
+    "00000000-0000-0000-0000-00000000000a",
+  );
+  return store;
+};
+
+describe("pinned existing shapes: Teams rows with a payload (plan C)", () => {
+  it("get_thread keeps the Teams message keys and {count, messages}", async () => {
+    const result = await handleGetThread(await teamsStore(), new FakeClock(NOW), {
+      thread_id: "chat-1",
+      exclude_system_events: false,
+    });
+    expect(Object.keys(result).sort()).toEqual(["count", "messages"]);
+    expect(result.messages[0]).toStrictEqual({
+      ...pinnedTeamsCore,
+      snippet: "pinned teams text",
+    });
+  });
+
+  it("search keeps {count, hits, muted_count} and the Teams message keys", async () => {
+    const result = await handleSearch(await teamsStore(), new FakeClock(NOW), {
+      query: "pinned",
+      exclude_system_events: false,
+    });
+    expect(Object.keys(result).sort()).toEqual(["count", "hits", "muted_count"]);
+    expect(result.hits[0]!.message).toStrictEqual(pinnedTeamsCore);
+  });
+
+  it("get_recent_activity keeps legacy and unified shapes for the Teams message", async () => {
+    const legacy = await handleGetRecentActivity(await teamsStore(), new FakeClock(NOW), {
+      hours: 24,
+      kinds: ["message"],
+      exclude_system_events: false,
+    });
+    expect(Object.keys(legacy).sort()).toEqual(["count", "messages", "muted_count"]);
+    expect((legacy as { messages: unknown[] }).messages[0]).toStrictEqual({
+      ...pinnedTeamsCore,
+      snippet: "pinned teams text",
+      replied: false,
+    });
+    const unified = await handleGetRecentActivity(await teamsStore(), new FakeClock(NOW), {
+      hours: 24,
+    });
+    expect(Object.keys(unified).sort()).toEqual(["items", "muted_count"]);
+    expect((unified as { items: { message: unknown }[] }).items[0]!.message).toStrictEqual({
+      ...pinnedTeamsCore,
+      snippet: "pinned teams text",
+      replied: false,
+    });
+  });
+});
+
+describe("pinned existing shapes: list_accounts", () => {
+  it("list_accounts stays {count, accounts} and never exposes the owner id", async () => {
+    const result = await handleListAccounts(await teamsStore(), new FakeClock(NOW));
+    expect(Object.keys(result).sort()).toEqual(["accounts", "count"]);
+    expect(result.accounts[0]).toStrictEqual({
+      username: "a@example.test",
+      addedAt: "2026-04-01T00:00:00.000Z",
+    });
   });
 });
