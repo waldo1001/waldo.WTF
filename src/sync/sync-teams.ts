@@ -3,6 +3,7 @@ import type { Account } from "../auth/types.js";
 import type { Clock } from "../clock.js";
 import type { MessageStore } from "../store/message-store.js";
 import type { ChatType, Message } from "../store/types.js";
+import { teamsBodyText, type TeamsPayload } from "../text/teams-content.js";
 import {
   GraphRateLimitedError,
   TokenExpiredError,
@@ -70,6 +71,9 @@ const toMessage = (
   const sender = teamsSenderFrom(t);
   const byOwner = teamsByOwner(sender, ownerObjectId);
   const body = t.body;
+  // Jarvis C: plain text with markers for every message with content, so
+  // body, snippets and FTS work (also on each re-sync of a reacted message).
+  const text = teamsBodyText(t as unknown as TeamsPayload);
   const mentions = extractMentions(t.mentions);
   const chatType = chatTypeFromChat(chat);
   const threadId = t.chatId ?? chat.id;
@@ -95,8 +99,7 @@ const toMessage = (
     ...(sender.senderId !== undefined && { senderId: sender.senderId }),
     ...(byOwner !== undefined && { byOwner }),
     ...(byOwner === true && { fromMe: true }),
-    ...(body?.contentType === "text" &&
-      body.content !== undefined && { body: body.content }),
+    ...(text !== undefined && { body: text }),
     ...(body?.contentType === "html" &&
       body.content !== undefined && { bodyHtml: body.content }),
     ...(chatType !== undefined && { chatType }),

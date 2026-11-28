@@ -1,4 +1,5 @@
 import type { AuthClient } from "../auth/auth-client.js";
+import { teamsBodyText, type TeamsPayload } from "../text/teams-content.js";
 import { type AccessToken, type Account } from "../auth/types.js";
 import {
   TEAMS_CHANNEL_SCOPES,
@@ -128,6 +129,8 @@ function channelMessageToMessage(
   const sender = teamsSenderFrom(m);
   const byOwner = teamsByOwner(sender, ownerObjectId);
   const body = m.body;
+  // Jarvis C: same plain-text body as Teams chats.
+  const text = teamsBodyText(m as unknown as TeamsPayload);
   const mentions = extractMentions(m.mentions);
   const rootId = m.replyToId ?? m.id;
   const threadId = buildThreadId(sub.teamId, sub.channelId, rootId);
@@ -154,8 +157,7 @@ function channelMessageToMessage(
     ...(sender.senderId !== undefined && { senderId: sender.senderId }),
     ...(byOwner !== undefined && { byOwner }),
     ...(byOwner === true && { fromMe: true }),
-    ...(body?.contentType === "text" &&
-      body.content !== undefined && { body: body.content }),
+    ...(text !== undefined && { body: text }),
     ...(body?.contentType === "html" &&
       body.content !== undefined && { bodyHtml: body.content }),
     chatType,

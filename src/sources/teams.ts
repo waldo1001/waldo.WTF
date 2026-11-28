@@ -43,6 +43,9 @@ export interface TeamsMessage {
   };
   readonly mentions?: readonly TeamsMention[];
   readonly channelIdentity?: TeamsChannelIdentity | null;
+  // Jarvis C: read through src/text/teams-content.ts (loose shapes).
+  readonly attachments?: readonly unknown[] | null;
+  readonly reactions?: readonly unknown[] | null;
   readonly deletedDateTime?: string | null;
   readonly "@removed"?: { readonly reason: string };
 }

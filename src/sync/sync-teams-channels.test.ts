@@ -979,7 +979,7 @@ describe("syncTeamsChannels", () => {
     );
     const row = upserted.find((m) => m.nativeId === "html-1");
     expect(row?.bodyHtml).toBe("<p>Hello <b>HTML</b> world</p>");
-    expect(row?.body).toBeUndefined();
+    expect(row?.body).toBe("Hello HTML world");
     expect(row?.threadName).toBe("Hello HTML world");
   });
 

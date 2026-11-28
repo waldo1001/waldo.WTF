@@ -265,7 +265,7 @@ describe("syncTeams (polling)", () => {
     expect(plain?.body).toBe("plain");
     expect(plain?.bodyHtml).toBeUndefined();
     expect(rich?.bodyHtml).toBe("<p>rich</p>");
-    expect(rich?.body).toBeUndefined();
+    expect(rich?.body).toBe("rich");
     expect(reply?.replyToId).toBe("root");
     expect(reply?.mentions).toEqual(["bob@example.invalid", "@nameless", "Carol"]);
   });
@@ -531,3 +531,79 @@ describe("syncTeams sender identity + owner flag (Jarvis A)", () => {
     expect(byNative("old")).toMatchObject({ byOwner: true, fromMe: true });
   });
 });
+
+describe("syncTeams body text (Jarvis C)", () => {
+  const syncOnce = async (store: InMemoryMessageStore, msgs: TeamsMessage[]) => {
+    const teams = new FakeTeamsClient({
+      steps: [
+        { kind: "listChatsOk", response: chatsPage([chat("chat-1")]) },
+        { kind: "getChatMessagesOk", response: msgsPage(msgs) },
+      ],
+    });
+    await syncTeams({
+      account,
+      auth: authWithToken(),
+      teams,
+      store,
+      clock: new FakeClock(new Date("2026-04-13T12:00:00Z")),
+    });
+  };
+
+  it("toMessage stores both body (text with markers) and bodyHtml for an html chat message", async () => {
+    const store = new InMemoryMessageStore();
+    const html =
+      '<p>see this</p><p><img src="https://example.test/hosted/1"></p><attachment id="f1"></attachment>';
+    await syncOnce(store, [
+      makeTeamsMsg({
+        id: "rich",
+        body: { contentType: "html", content: html },
+        attachments: [{ id: "f1", contentType: "reference", name: "Plan.docx" }],
+      }),
+    ]);
+    const row = await store.getMessage("teams:alice@example.invalid:rich");
+    expect(row?.bodyHtml).toBe(html);
+    expect(row?.body).toBe("see this\n\n[image]\n[file: Plan.docx]");
+  });
+
+  it("toMessage stores the system-event marker as body", async () => {
+    const store = new InMemoryMessageStore();
+    await syncOnce(store, [
+      makeTeamsMsg({
+        id: "sys",
+        messageType: "unknownFutureValue",
+        from: null,
+        eventDetail: { "@odata.type": "#microsoft.graph.callEndedEventMessageDetail" },
+        body: { contentType: "html", content: "<systemEventMessage/>" },
+      }),
+    ]);
+    const row = await store.getMessage("teams:alice@example.invalid:sys");
+    expect(row?.body).toBe("[system event: callEnded]");
+    expect(row?.senderType).toBe("system");
+  });
+
+  it("a re-sync of a reacted message keeps body populated", async () => {
+    const store = new InMemoryMessageStore();
+    const base = makeTeamsMsg({
+      id: "liked",
+      body: { contentType: "html", content: "<p>ship it?</p>" },
+    });
+    await syncOnce(store, [base]);
+    await syncOnce(store, [
+      {
+        ...base,
+        reactions: [
+          {
+            reactionType: "👍",
+            displayName: "Like",
+            createdDateTime: "2026-04-13T11:00:00Z",
+            user: { user: { id: "u-2" } },
+          },
+        ],
+      },
+    ]);
+    const row = await store.getMessage("teams:alice@example.invalid:liked");
+    expect(row?.body).toBe("ship it?");
+    expect(row?.rawJson).toContain("reactionType");
+  });
+});
+

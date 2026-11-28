@@ -25,6 +25,9 @@ export interface TeamsChannelMessage {
   readonly body?: TeamsChannelMessageBody;
   readonly mentions?: readonly TeamsMention[];
   readonly deletedDateTime?: string | null;
+  // Jarvis C: read through src/text/teams-content.ts (loose shapes).
+  readonly attachments?: readonly unknown[] | null;
+  readonly reactions?: readonly unknown[] | null;
   readonly "@removed"?: { readonly reason: string };
   readonly replies?: readonly TeamsChannelMessage[];
   readonly "replies@odata.count"?: number;
