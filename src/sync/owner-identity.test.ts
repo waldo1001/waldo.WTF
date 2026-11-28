@@ -25,6 +25,8 @@ describe("ownerObjectIdFrom", () => {
     ["not a guid", "home-alice.tenant"],
     ["empty", ""],
     ["three parts", `${OID}.${TID}.x`],
+    ["tenant part not a guid", `${OID}.tenant`],
+    ["oid part not a guid", `oid.${TID}`],
   ])("returns undefined otherwise (%s)", (_label, homeAccountId) => {
     expect(ownerObjectIdFrom({ homeAccountId })).toBeUndefined();
   });
@@ -59,6 +61,13 @@ describe("teamsSenderFrom", () => {
     ).toEqual({ senderType: "system" });
   });
 
+  it("falls through a null user to the application, and a null application to nothing", () => {
+    expect(
+      teamsSenderFrom({ from: { user: null, application: { id: "app-1" } } }),
+    ).toEqual({ senderType: "application", senderId: "app-1" });
+    expect(teamsSenderFrom({ from: { user: null, application: null } })).toEqual({});
+  });
+
   it("returns nothing for from null without eventDetail (deleted message)", () => {
     expect(teamsSenderFrom({ from: null, eventDetail: null })).toEqual({});
     expect(teamsSenderFrom({})).toEqual({});
@@ -78,6 +87,11 @@ describe("teamsByOwner", () => {
     expect(teamsByOwner({}, OID)).toBeUndefined();
   });
 
+  it("is undefined for a user sender without id, or an unknown sender kind, even when the owner id is known", () => {
+    expect(teamsByOwner({ senderType: "user" }, OID)).toBeUndefined();
+    expect(teamsByOwner({ senderId: OID }, OID)).toBeUndefined();
+  });
+
   it("compares ids case-insensitively", () => {
     expect(teamsByOwner({ senderType: "user", senderId: OID.toUpperCase() }, OID)).toBe(true);
   });
@@ -91,6 +105,7 @@ describe("outlookRecipientsFrom", () => {
           { emailAddress: { name: "Bob Example", address: "bob@example.test" } },
           { emailAddress: { name: "", address: "carol@example.test" } },
           { emailAddress: { name: "No Address" } },
+          {},
         ],
         ccRecipients: [{ emailAddress: { address: "dan@example.test" } }],
         bccRecipients: [{ emailAddress: { name: "Erin Example", address: "erin@example.test" } }],

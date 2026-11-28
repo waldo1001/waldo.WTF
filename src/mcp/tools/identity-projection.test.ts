@@ -61,6 +61,11 @@ describe("projectIdentity", () => {
       recipients: { to: [{ name: "", email: "x@example.test" }], cc: [], bcc: [] },
     });
     expect(named.toRecipients).toStrictEqual([{ email: "x@example.test" }]);
+    const unnamed = projectIdentity({
+      ...base,
+      recipients: { to: [{ email: "y@example.test" }], cc: [], bcc: [] },
+    });
+    expect(unnamed.toRecipients).toStrictEqual([{ email: "y@example.test" }]);
   });
 
   it("projects byOwner true and false, and omits it when unknown", () => {
