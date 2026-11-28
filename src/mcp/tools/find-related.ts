@@ -44,6 +44,7 @@ export interface FindRelatedAnchor {
   readonly account: string;
   readonly threadId?: string;
   readonly threadMessageCount?: number;
+  readonly threadRemovedMessageCount?: number;
   readonly conversationStartedAt?: string;
   readonly conversationStartMissing?: true;
 }
@@ -58,6 +59,7 @@ export interface RelatedThread {
   readonly newestSentAt: string;
   readonly nearestMessageId: string;
   readonly byOwnerCount?: number;
+  readonly removedMessageCount?: number;
   readonly reasons: readonly RelatedReason[];
   readonly conversationStartedAt?: string;
   readonly conversationStartMissing?: true;
@@ -79,6 +81,8 @@ export const FIND_RELATED_TOOL = {
     "Each thread carries `reasons`, why it counts as related. Currently only `same_subject` (subject equal after stripping RE/FW/AW/Antw/... prefixes, within `window_days` of the anchor, same account). Reserved values that may appear later: `counterpart`, `reply_header`. Related is a hint with a reason, not proof: recurring automated subjects can match unrelated mails. Topic matches (same words, different subject) are not related threads; use `search` for those.",
     "",
     "`conversationStartedAt` is decoded from Outlook's conversationIndex (when the conversation began, even if that mail is not stored); absent = unknown. `conversationStartMissing: true` = the mail that started that conversation is not in the lake (other folder, moved, deleted); absent = the start is stored, or unknown when `conversationStartedAt` is also absent. `threadMessageCount` / `messageCount` count stored rows only; `byOwnerCount` is how many of them the owner sent (absent = none known to be by the owner).",
+    "",
+    "Removed Outlook mail (archived, moved or deleted out of the synced Inbox / Sent Items) still counts: it is evidence of where a mail went. `threadMessageCount` / `messageCount` include it; `threadRemovedMessageCount` (anchor) and `removedMessageCount` (each thread) say how many of those rows are removed mail, present only when > 0. `nearestMessageId` may point at removed mail; `get_thread` returns it by default with `location` + `locationChangedAt`.",
     "",
     "Not filtered by steering (navigation from a known message, like get_thread).",
   ].join("\n"),
@@ -172,6 +176,9 @@ async function projectAnchor(
     account: m.account,
     ...(m.threadId !== undefined && { threadId: m.threadId }),
     ...(stats !== null && { threadMessageCount: stats.messageCount }),
+    ...(stats?.removedMessageCount !== undefined && {
+      threadRemovedMessageCount: stats.removedMessageCount,
+    }),
     ...conversationStart(info, stats?.oldestSentAt),
   };
 }
@@ -188,6 +195,9 @@ function projectThread(c: RelatedThreadCandidate): RelatedThread {
     newestSentAt: c.newestSentAt.toISOString(),
     nearestMessageId: c.nearestMessageId,
     ...(c.byOwnerCount > 0 && { byOwnerCount: c.byOwnerCount }),
+    ...(c.removedMessageCount !== undefined && {
+      removedMessageCount: c.removedMessageCount,
+    }),
     reasons: ["same_subject"],
     ...conversationStart(info, c.oldestSentAt),
   };

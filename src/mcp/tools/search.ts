@@ -21,6 +21,13 @@ import {
   type ProjectedTeamsContent,
   type TeamsContentContext,
 } from "./teams-content-projection.js";
+import {
+  INCLUDE_REMOVED_EXCLUDED_DESCRIPTION,
+  MAIL_STATE_FIELDS_DESCRIPTION,
+  projectMailState,
+  validateIncludeRemoved,
+  type ProjectedMailState,
+} from "./mail-state-projection.js";
 
 export const DEFAULT_SEARCH_LIMIT = 20;
 export const MAX_SEARCH_LIMIT = 100;
@@ -43,11 +50,13 @@ export interface SearchParams {
   readonly by_owner?: boolean;
   readonly recipient_email?: string;
   readonly exclude_system_events?: boolean;
+  readonly include_removed?: boolean;
 }
 
 export interface ProjectedSearchMessage
   extends ProjectedIdentity,
-    ProjectedTeamsContent {
+    ProjectedTeamsContent,
+    ProjectedMailState {
   readonly id: string;
   readonly source: Message["source"];
   readonly account: string;
@@ -130,6 +139,9 @@ export const SEARCH_TOOL = {
     IDENTITY_FIELDS_DESCRIPTION,
     "",
     TEAMS_CONTENT_FIELDS_DESCRIPTION,
+    "",
+    MAIL_STATE_FIELDS_DESCRIPTION,
+    "Outlook mail that left the synced folders is not searched unless `include_removed: true`.",
   ].join("\n"),
   inputSchema: {
     type: "object",
@@ -195,6 +207,10 @@ export const SEARCH_TOOL = {
         type: "boolean",
         description:
           "If true, include hits matching steering rules. Default false (hard-exclude muted items).",
+      },
+      include_removed: {
+        type: "boolean",
+        description: INCLUDE_REMOVED_EXCLUDED_DESCRIPTION,
       },
       exclude_system_events: {
         type: "boolean",
@@ -289,6 +305,7 @@ export async function handleSearch(
     throw new InvalidParamsError("exclude_system_events must be a boolean");
   }
   const excludeSystemEvents = params.exclude_system_events === true;
+  const includeRemoved = validateIncludeRemoved(params.include_removed) === true;
   const kinds = normalizeKinds(params.kinds);
   const includeMuted = params.include_muted === true;
   const includeBody = params.include_body === true;
@@ -299,6 +316,7 @@ export async function handleSearch(
       includeMuted,
       includeBody,
       excludeSystemEvents,
+      includeRemoved,
       ...(byOwner !== undefined && { byOwner }),
       ...(recipientEmail !== undefined && { recipientEmail }),
       ...(senderEmail !== undefined && { senderEmail }),
@@ -329,6 +347,7 @@ export async function handleSearch(
       includeMuted,
       includeBody,
       excludeSystemEvents,
+      includeRemoved,
       ...(byOwner !== undefined && { byOwner }),
       ...(recipientEmail !== undefined && { recipientEmail }),
       ...(senderEmail !== undefined && { senderEmail }),
@@ -386,6 +405,7 @@ interface SearchMessagesProjectedOptions {
   readonly includeMuted: boolean;
   readonly includeBody: boolean;
   readonly excludeSystemEvents: boolean;
+  readonly includeRemoved: boolean;
   readonly byOwner?: boolean;
   readonly recipientEmail?: string;
   readonly senderEmail?: string;
@@ -407,6 +427,7 @@ async function searchMessagesProjected(
   const { hits, mutedCount } = await store.searchMessages(storeQuery, limit, {
     includeMuted: opts.includeMuted,
     ...(opts.excludeSystemEvents && { excludeSystemEvents: true }),
+    ...(opts.includeRemoved && { includeRemoved: true }),
     ...(opts.byOwner !== undefined && { byOwner: opts.byOwner }),
     ...(opts.recipientEmail !== undefined && {
       recipientEmail: opts.recipientEmail,
@@ -492,6 +513,7 @@ function projectCore(
       ...(m.mentions !== undefined && { mentions: m.mentions }),
       ...projectIdentity(m),
       ...projectTeamsContent(m, teamsCtx),
+      ...projectMailState(m),
     },
     snippet: h.snippet,
     rank: h.rank,

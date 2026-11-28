@@ -26,6 +26,12 @@ import {
   type ProjectedTeamsContent,
   type TeamsContentContext,
 } from "./teams-content-projection.js";
+import {
+  MAIL_STATE_FIELDS_DESCRIPTION,
+  projectMailState,
+  validateIncludeRemoved,
+  type ProjectedMailState,
+} from "./mail-state-projection.js";
 
 export interface GetThreadParams {
   readonly thread_id: string;
@@ -37,11 +43,13 @@ export interface GetThreadParams {
   readonly around_message_id?: string;
   readonly around_time?: string;
   readonly exclude_system_events?: boolean;
+  readonly include_removed?: boolean;
 }
 
 export interface ProjectedThreadMessage
   extends ProjectedIdentity,
-    ProjectedTeamsContent {
+    ProjectedTeamsContent,
+    ProjectedMailState {
   readonly id: string;
   readonly source: MessageSource;
   readonly account: string;
@@ -90,6 +98,9 @@ export const GET_THREAD_TOOL = {
     IDENTITY_FIELDS_DESCRIPTION,
     "",
     TEAMS_CONTENT_FIELDS_DESCRIPTION,
+    "",
+    MAIL_STATE_FIELDS_DESCRIPTION,
+    "Unlike search, get_thread returns removed Outlook mail by default, each marked with `location` + `locationChangedAt` (an archived mail is a handled mail, not a gap in the thread). Pass `include_removed: false` to leave it out.",
   ].join("\n"),
   inputSchema: {
     type: "object",
@@ -135,6 +146,11 @@ export const GET_THREAD_TOOL = {
       exclude_system_events: {
         type: "boolean",
         description: `${EXCLUDE_SYSTEM_EVENTS_DESCRIPTION} hasMoreBefore / hasMoreAfter then refer to non-system messages. An around_message_id that points at a system event is still returned as the anchor.`,
+      },
+      include_removed: {
+        type: "boolean",
+        description:
+          "Default true: Outlook mail that left the synced Inbox / Sent Items (archived, moved, deleted) is returned, marked with `location` + `locationChangedAt`. Pass false to leave it out; hasMoreBefore / hasMoreAfter then refer to the remaining messages. An around_message_id that points at removed mail is still returned as the anchor.",
       },
       around_time: {
         type: "string",
@@ -185,12 +201,14 @@ export async function handleGetThread(
   ) {
     throw new InvalidParamsError("exclude_system_events must be a boolean");
   }
+  const excludeRemoved = validateIncludeRemoved(params.include_removed) === false;
   const anchor = await resolveAnchor(store, threadId, params);
   const window = await store.getThreadWindow({
     threadId,
     ...(limit !== undefined && { limit }),
     anchor,
     ...(params.exclude_system_events === true && { excludeSystemEvents: true }),
+    ...(excludeRemoved && { excludeRemoved: true }),
   });
   const rows = window.messages;
   const teamsCtx = await loadTeamsContentContext(store, rows);
@@ -323,5 +341,6 @@ function projectCore(
     ...(m.fromMe === true && { fromMe: true as const }),
     ...projectIdentity(m),
     ...projectTeamsContent(m, teamsCtx),
+    ...projectMailState(m),
   };
 }

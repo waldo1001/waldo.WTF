@@ -20,6 +20,13 @@ import {
   type ProjectedTeamsContent,
   type TeamsContentContext,
 } from "./teams-content-projection.js";
+import {
+  INCLUDE_REMOVED_EXCLUDED_DESCRIPTION,
+  MAIL_STATE_FIELDS_DESCRIPTION,
+  projectMailState,
+  validateIncludeRemoved,
+  type ProjectedMailState,
+} from "./mail-state-projection.js";
 
 export class InvalidParamsError extends Error {
   constructor(message: string) {
@@ -52,11 +59,13 @@ export interface GetRecentActivityParams {
   readonly kinds?: readonly ActivityKind[];
   readonly to?: string;
   readonly exclude_system_events?: boolean;
+  readonly include_removed?: boolean;
 }
 
 export interface ProjectedMessage
   extends ProjectedIdentity,
-    ProjectedTeamsContent {
+    ProjectedTeamsContent,
+    ProjectedMailState {
   readonly id: string;
   readonly source: MessageSource;
   readonly account: string;
@@ -109,6 +118,9 @@ export const GET_RECENT_ACTIVITY_TOOL = {
     IDENTITY_FIELDS_DESCRIPTION,
     "",
     TEAMS_CONTENT_FIELDS_DESCRIPTION,
+    "",
+    MAIL_STATE_FIELDS_DESCRIPTION,
+    "Outlook mail that left the synced folders is not returned unless `include_removed: true`.",
   ].join("\n"),
   inputSchema: {
     type: "object",
@@ -154,6 +166,10 @@ export const GET_RECENT_ACTIVITY_TOOL = {
         type: "boolean",
         description: `${EXCLUDE_SYSTEM_EVENTS_DESCRIPTION} Only applies to message items.`,
       },
+      include_removed: {
+        type: "boolean",
+        description: INCLUDE_REMOVED_EXCLUDED_DESCRIPTION,
+      },
     },
     required: ["hours"],
     additionalProperties: false,
@@ -194,6 +210,7 @@ export async function handleGetRecentActivity(
     throw new InvalidParamsError("exclude_system_events must be a boolean");
   }
   const excludeSystemEvents = params.exclude_system_events === true;
+  const includeRemoved = validateIncludeRemoved(params.include_removed) === true;
 
   const since = new Date(clock.now().getTime() - hours * 3600 * 1000);
   const includeMuted = params.include_muted === true;
@@ -206,6 +223,7 @@ export async function handleGetRecentActivity(
       limit: DEFAULT_LIMIT,
       includeMuted,
       ...(excludeSystemEvents && { excludeSystemEvents: true }),
+      ...(includeRemoved && { includeRemoved: true }),
     });
     const hint = mutedHint(includeMuted, mutedCount);
     const repliedByThread = computeRepliedByThread(messages);
@@ -235,6 +253,7 @@ export async function handleGetRecentActivity(
     ...(params.accounts !== undefined && { accounts: params.accounts }),
     includeMuted,
     ...(excludeSystemEvents && { excludeSystemEvents: true }),
+    ...(includeRemoved && { includeRemoved: true }),
   });
   const hint = mutedHint(includeMuted, mutedCount);
   const messageItems = items
@@ -328,5 +347,6 @@ function project(
     ...(replied !== undefined && { replied }),
     ...projectIdentity(m),
     ...projectTeamsContent(m, teamsCtx),
+    ...projectMailState(m),
   };
 }
