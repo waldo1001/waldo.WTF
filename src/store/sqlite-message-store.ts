@@ -115,6 +115,7 @@ interface AccountRow {
   display_name: string | null;
   tenant_id: string | null;
   added_at: number;
+  last_synced_at: number | null;
 }
 
 interface EventRow {
@@ -187,7 +188,7 @@ export class SqliteMessageStore implements MessageStore {
     [number, string, string, string, number | null, string | null]
   >;
   private readonly upsertAccountStmt: Statement<
-    [string, string | null, string | null, number]
+    [string, string | null, string | null, number, number | null]
   >;
   private readonly listAccountsStmt: Statement<[]>;
   private readonly getChatCursorStmt: Statement<[string, string]>;
@@ -275,15 +276,16 @@ export class SqliteMessageStore implements MessageStore {
       VALUES (?, ?, ?, ?, ?, ?)
     `);
     this.upsertAccountStmt = db.prepare(`
-      INSERT INTO accounts (username, display_name, tenant_id, added_at)
-      VALUES (?, ?, ?, ?)
+      INSERT INTO accounts (username, display_name, tenant_id, added_at, last_synced_at)
+      VALUES (?, ?, ?, ?, ?)
       ON CONFLICT(username) DO UPDATE SET
         display_name = excluded.display_name,
         tenant_id = excluded.tenant_id,
-        added_at = excluded.added_at
+        added_at = min(accounts.added_at, excluded.added_at),
+        last_synced_at = coalesce(excluded.last_synced_at, accounts.last_synced_at)
     `);
     this.listAccountsStmt = db.prepare(
-      "SELECT username, display_name, tenant_id, added_at FROM accounts ORDER BY added_at ASC, username ASC",
+      "SELECT username, display_name, tenant_id, added_at, last_synced_at FROM accounts ORDER BY added_at ASC, username ASC",
     );
     this.getChatCursorStmt = db.prepare(
       "SELECT cursor FROM chat_cursors WHERE account = ? AND chat_id = ?",
@@ -730,6 +732,7 @@ export class SqliteMessageStore implements MessageStore {
       nullable(account.displayName),
       nullable(account.tenantId),
       account.addedAt.getTime(),
+      account.lastSyncedAt?.getTime() ?? null,
     );
   }
 
@@ -740,6 +743,9 @@ export class SqliteMessageStore implements MessageStore {
       ...(r.display_name !== null && { displayName: r.display_name }),
       ...(r.tenant_id !== null && { tenantId: r.tenant_id }),
       addedAt: new Date(r.added_at),
+      ...(r.last_synced_at !== null && {
+        lastSyncedAt: new Date(r.last_synced_at),
+      }),
     }));
   }
 

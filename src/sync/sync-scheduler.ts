@@ -39,7 +39,10 @@ export interface TimerHandle {
 export type SetTimerFn = (fn: () => void, ms: number) => TimerHandle;
 
 export interface TickSummary {
+  // Distinct usernames. MSAL can return one entry per tenant profile of
+  // the same user (e.g. a guest profile); those are counted in `profiles`.
   readonly accounts: number;
+  readonly profiles: number;
   readonly okCount: number;
   readonly errorCount: number;
 }
@@ -90,14 +93,18 @@ export class SyncScheduler {
     let okCount = 0;
     let errorCount = 0;
     let accountsCount = 0;
+    let profilesCount = 0;
     try {
       const accounts = await this.deps.auth.listAccounts();
-      accountsCount = accounts.length;
+      profilesCount = accounts.length;
+      accountsCount = new Set(accounts.map((a) => a.username)).size;
       for (const account of accounts) {
+        const tickAt = this.deps.clock.now();
         await this.deps.store.upsertAccount({
           username: account.username,
           tenantId: account.tenantId,
-          addedAt: this.deps.clock.now(),
+          addedAt: tickAt,
+          lastSyncedAt: tickAt,
         });
         try {
           const r = await syncInbox({
@@ -375,6 +382,7 @@ export class SyncScheduler {
       this.isRunning = false;
       this.deps.onTickComplete?.({
         accounts: accountsCount,
+        profiles: profilesCount,
         okCount,
         errorCount,
       });

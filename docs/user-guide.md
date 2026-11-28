@@ -353,6 +353,21 @@ recording restart) — this always returns the most recently fetched
 Which accounts are known to the sync worker. Used by Claude at the
 start of a session so it knows which tenants exist.
 
+Returns `{count, accounts}`; each account has `username`, `displayName?`,
+`addedAt` and, since 2026-11-28, `lastSyncedAt?`:
+
+- `addedAt`: when the lake first saw the account. It no longer moves on
+  every sync tick. For accounts that existed before 2026-11-28 the original
+  login date was not kept; `addedAt` is the first time the lake stored data
+  for the account.
+- `lastSyncedAt`: the last sync tick that found the account in the auth
+  cache. Absent = not synced since 2026-11-28.
+
+One user can appear in MSAL with several tenant profiles (for example a
+guest profile in another tenant). `list_accounts` lists the user once; the
+sync tick log says `N account(s), M profile(s)` when they differ, and each
+profile is still synced (a guest profile reaches that tenant's Teams chats).
+
 ### `list_threads(source, include_removed?)`
 
 Diagnostic inventory of every distinct thread stored for a given
@@ -417,7 +432,10 @@ Categories: `auth` (token expired), `rate-limit` (server-imposed
 backoff), `delta-invalid` (cursor rejected, resync needed), `stale`
 (no ok tick in ≥15 min), `repeated-failure` (≥3 consecutive errors),
 `viva-sub-drift` (enabled Viva subscription with no posts in 24h),
-`never-synced` (account present but never ticked), `unknown-error`
+`never-synced` (account present but never ticked),
+`account-missing-from-auth` (account in `list_accounts` whose `lastSyncedAt`
+lags the newest account's by more than 1 hour, or has none while others
+do: it left the auth cache and needs a new login), `unknown-error`
 (unclassified). `overallStatus` rolls up to `healthy` / `degraded` /
 `critical`.
 

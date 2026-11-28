@@ -148,7 +148,11 @@ export interface AccountRecord {
   readonly username: string;
   readonly displayName?: string;
   readonly tenantId?: string;
+  // First seen (stable since schema v25; see migration note).
   readonly addedAt: Date;
+  // Last sync tick that found the account in the auth cache. Absent = not
+  // synced since schema v25.
+  readonly lastSyncedAt?: Date;
 }
 
 export interface SearchHit {

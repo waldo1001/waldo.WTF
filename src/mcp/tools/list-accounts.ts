@@ -6,6 +6,7 @@ export interface ProjectedAccount {
   readonly username: string;
   readonly displayName?: string;
   readonly addedAt: string;
+  readonly lastSyncedAt?: string;
 }
 
 export interface ListAccountsResult {
@@ -16,7 +17,7 @@ export interface ListAccountsResult {
 export const LIST_ACCOUNTS_TOOL = {
   name: "list_accounts",
   description:
-    "Return every account Waldo has been logged into. Use this to enumerate available mailboxes before calling other tools. Read-only.",
+    "Return every account Waldo has been logged into. Use this to enumerate available mailboxes before calling other tools. Read-only. `addedAt` is when the lake first saw the account and does not change; for accounts that existed before 2026-11-28 it is the first time the lake stored data for it (the original login date was not kept). `lastSyncedAt` is the last sync tick that found the account in the auth cache; absent = not synced since that change.",
   inputSchema: {
     type: "object",
     properties: {},
@@ -40,5 +41,8 @@ function project(a: AccountRecord): ProjectedAccount {
     username: a.username,
     ...(a.displayName !== undefined && { displayName: a.displayName }),
     addedAt: a.addedAt.toISOString(),
+    ...(a.lastSyncedAt !== undefined && {
+      lastSyncedAt: a.lastSyncedAt.toISOString(),
+    }),
   };
 }

@@ -406,6 +406,39 @@ export function runMessageStoreContract(
       expect(rows[0]?.tenantId).toBe("tenant-2");
     });
 
+    it("upsertAccount keeps the earliest addedAt (first seen) and stores lastSyncedAt (Jarvis F)", async () => {
+      const { store } = await factory();
+      await store.upsertAccount({
+        username: "a@example.test",
+        addedAt: new Date("2026-04-13T08:00:00Z"),
+        lastSyncedAt: new Date("2026-04-13T08:00:00Z"),
+      });
+      await store.upsertAccount({
+        username: "a@example.test",
+        addedAt: new Date("2026-04-14T08:00:00Z"),
+        lastSyncedAt: new Date("2026-04-14T08:00:00Z"),
+      });
+      const [row] = await store.listAccounts();
+      expect(row?.addedAt.toISOString()).toBe("2026-04-13T08:00:00.000Z");
+      expect(row?.lastSyncedAt?.toISOString()).toBe("2026-04-14T08:00:00.000Z");
+    });
+
+    it("upsertAccount without lastSyncedAt keeps the stored lastSyncedAt; an earlier addedAt wins", async () => {
+      const { store } = await factory();
+      await store.upsertAccount({
+        username: "a@example.test",
+        addedAt: new Date("2026-04-13T08:00:00Z"),
+        lastSyncedAt: new Date("2026-04-14T08:00:00Z"),
+      });
+      await store.upsertAccount({
+        username: "a@example.test",
+        addedAt: new Date("2026-04-01T08:00:00Z"),
+      });
+      const [row] = await store.listAccounts();
+      expect(row?.addedAt.toISOString()).toBe("2026-04-01T08:00:00.000Z");
+      expect(row?.lastSyncedAt?.toISOString()).toBe("2026-04-14T08:00:00.000Z");
+    });
+
     it("listAccounts returns rows ordered by addedAt ASC, tie-break by username", async () => {
       const { store } = await factory();
       await store.upsertAccount({

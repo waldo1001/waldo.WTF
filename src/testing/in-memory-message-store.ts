@@ -241,7 +241,19 @@ export class InMemoryMessageStore implements MessageStore {
 
   async upsertAccount(account: AccountRecord): Promise<void> {
     this.calls.push({ method: "upsertAccount", account });
-    this.accounts.set(account.username, account);
+    const prev = this.accounts.get(account.username);
+    const addedAt =
+      prev !== undefined && prev.addedAt.getTime() < account.addedAt.getTime()
+        ? prev.addedAt
+        : account.addedAt;
+    const lastSyncedAt = account.lastSyncedAt ?? prev?.lastSyncedAt;
+    this.accounts.set(account.username, {
+      username: account.username,
+      ...(account.displayName !== undefined && { displayName: account.displayName }),
+      ...(account.tenantId !== undefined && { tenantId: account.tenantId }),
+      addedAt,
+      ...(lastSyncedAt !== undefined && { lastSyncedAt }),
+    });
   }
 
   async listAccounts(): Promise<readonly AccountRecord[]> {

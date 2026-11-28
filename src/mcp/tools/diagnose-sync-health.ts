@@ -23,6 +23,10 @@ export const REPEATED_FAILURE_WARN_N = 3;
 export const REPEATED_FAILURE_ERROR_N = 5;
 export const VIVA_DRIFT_WINDOW_MS = 24 * 60 * 60 * 1000;
 export const VIVA_SUB_GRACE_MS = 24 * 60 * 60 * 1000;
+// Jarvis F: every sync tick stamps accounts.last_synced_at for each account
+// the auth cache returns. An account whose stamp lags the newest stamp by
+// more than this has left the auth cache.
+export const ACCOUNT_MISSING_GRACE_MS = 60 * 60 * 1000;
 const SYNC_LOG_FETCH_LIMIT = 500;
 
 export type FindingSeverity = "info" | "warn" | "error";
@@ -55,7 +59,8 @@ export const DIAGNOSE_SYNC_HEALTH_TOOL = {
   description: [
     "Return a ranked list of sync-health findings across accounts and sources.",
     "Read-only: no writes, no external calls. Each finding carries a paste-ready remediation prompt.",
-    "Categories: auth, rate-limit, delta-invalid, stale, repeated-failure, viva-sub-drift, never-synced, unknown-error.",
+    "Categories: auth, rate-limit, delta-invalid, stale, repeated-failure, viva-sub-drift, never-synced, account-missing-from-auth, unknown-error.",
+    "account-missing-from-auth: the account is in list_accounts but recent sync ticks did not find it in the auth cache (its lastSyncedAt lags the newest one by more than 1 hour, or it has none while others do; the latter can also show briefly during the very first tick after an upgrade). Stored data is kept; syncing needs a new login by the owner.",
     "Severity: info | warn | error. overallStatus rolls up to healthy | degraded | critical.",
   ].join("\n"),
   inputSchema: {
@@ -94,6 +99,19 @@ export async function handleDiagnoseSyncHealth(
     }
   }
 
+  const stamps = accounts
+    .map((a) => a.lastSyncedAt?.getTime())
+    .filter((t): t is number => t !== undefined);
+  if (stamps.length > 0) {
+    const newest = Math.max(...stamps);
+    for (const account of accounts) {
+      const own = account.lastSyncedAt?.getTime();
+      if (own === undefined || newest - own > ACCOUNT_MISSING_GRACE_MS) {
+        findings.push(accountMissingFinding(account.username, own, newest));
+      }
+    }
+  }
+
   for (const sub of subs) {
     if (!sub.enabled) continue;
     if (now.getTime() - sub.subscribedAt.getTime() < VIVA_SUB_GRACE_MS) {
@@ -120,6 +138,7 @@ export async function handleDiagnoseSyncHealth(
     "repeated-failure": 0,
     "viva-sub-drift": 0,
     "never-synced": 0,
+    "account-missing-from-auth": 0,
     "unknown-error": 0,
   };
   const bySeverity: Record<FindingSeverity, number> = {
@@ -375,6 +394,31 @@ function neverSyncedFinding(account: string): Finding {
     },
     remediationPrompt: buildRemediationPrompt({
       category: "never-synced",
+      account,
+    }),
+  };
+}
+
+function accountMissingFinding(
+  account: string,
+  lastSyncedAt: number | undefined,
+  newestSyncedAt: number,
+): Finding {
+  return {
+    id: `account-missing-from-auth:${account}`,
+    category: "account-missing-from-auth",
+    severity: "warn",
+    account,
+    summary: `${account} was not found in the auth cache by recent sync ticks; it is no longer synced.`,
+    evidence: {
+      account,
+      ...(lastSyncedAt !== undefined && {
+        lastSyncedAt: new Date(lastSyncedAt).toISOString(),
+      }),
+      newestAccountSyncedAt: new Date(newestSyncedAt).toISOString(),
+    },
+    remediationPrompt: buildRemediationPrompt({
+      category: "account-missing-from-auth",
       account,
     }),
   };

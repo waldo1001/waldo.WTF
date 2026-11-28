@@ -2,6 +2,7 @@ import Database from "better-sqlite3";
 import { describe, expect, it } from "vitest";
 import {
   CURRENT_SCHEMA_VERSION,
+  ACCOUNTS_FIRST_SEEN_MIGRATION,
   MAIL_STATE_MIGRATION,
   THREAD_NAVIGATION_MIGRATION,
   applyMigrations,
@@ -29,7 +30,7 @@ describe("schema / applyMigrations", () => {
     expect(userVersion(db)).toBe(0);
     applyMigrations(db);
     expect(userVersion(db)).toBe(CURRENT_SCHEMA_VERSION);
-    expect(CURRENT_SCHEMA_VERSION).toBe(24);
+    expect(CURRENT_SCHEMA_VERSION).toBe(25);
   });
 
   it("creates all four tables and expected indices", () => {
@@ -1085,7 +1086,7 @@ describe("schema / teams_channel_subscriptions tenant_id (migration 15)", () => 
     applyMigrations(db);
 
     expect(userVersion(db)).toBe(CURRENT_SCHEMA_VERSION);
-    expect(CURRENT_SCHEMA_VERSION).toBe(24);
+    expect(CURRENT_SCHEMA_VERSION).toBe(25);
     expect(hasColumn(db, "teams_channel_subscriptions", "tenant_id")).toBe(
       true,
     );
@@ -2112,9 +2113,9 @@ describe("schema / Outlook mail state (migration 24, Jarvis D)", () => {
   const rewind = (db: Database.Database) =>
     db.exec(`PRAGMA user_version = ${V - 1}`);
 
-  it("is the latest migration", () => {
-    expect(CURRENT_SCHEMA_VERSION).toBe(V);
+  it("is applied by the current schema (F's v25 comes after it)", () => {
     expect(V).toBe(24);
+    expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(V);
   });
 
   it("adds the mail-state columns and the internetMessageId index on a fresh db", () => {
@@ -2264,5 +2265,72 @@ describe("schema / Outlook mail state (migration 24, Jarvis D)", () => {
     expect(columns(db).filter((c) => c === "location")).toHaveLength(1);
     expect(row(db, "gone")).toMatchObject({ location: "archive", location_changed_at: 5 });
     expect(row(db, "o1")).toMatchObject({ location: "inbox", is_read: 0 });
+  });
+});
+
+describe("schema / accounts first seen + last synced (migration 25, Jarvis F)", () => {
+  const V = ACCOUNTS_FIRST_SEEN_MIGRATION;
+
+  const accountCols = (db: Database.Database) =>
+    (db.prepare("PRAGMA table_info(accounts)").all() as { name: string }[]).map(
+      (c) => c.name,
+    );
+
+  const seed = (db: Database.Database) => {
+    db.prepare(
+      "INSERT INTO accounts (username, added_at) VALUES (?, ?)",
+    ).run("a@example.test", 9_000);
+    db.prepare(
+      "INSERT INTO accounts (username, added_at) VALUES (?, ?)",
+    ).run("b@example.test", 9_000);
+    db.prepare(
+      "INSERT INTO accounts (username, added_at) VALUES (?, ?)",
+    ).run("c@example.test", 50);
+    const msg = db.prepare(
+      `INSERT INTO messages (id, source, account, native_id, sent_at, imported_at)
+       VALUES (?, 'outlook', ?, ?, 1, ?)`,
+    );
+    msg.run("m1", "a@example.test", "n1", 300);
+    msg.run("m2", "a@example.test", "n2", 100);
+    msg.run("m3", "c@example.test", "n3", 700);
+  };
+
+  const addedAt = (db: Database.Database, u: string) =>
+    (db.prepare("SELECT added_at FROM accounts WHERE username = ?").get(u) as {
+      added_at: number;
+    }).added_at;
+
+  it("is the latest migration", () => {
+    expect(V).toBe(25);
+    expect(CURRENT_SCHEMA_VERSION).toBe(V);
+  });
+
+  it("adds a nullable accounts.last_synced_at", () => {
+    const db = new Database(":memory:");
+    applyMigrations(db);
+    expect(accountCols(db)).toContain("last_synced_at");
+  });
+
+  it("restores added_at to the earliest message imported_at when that is earlier; leaves others", () => {
+    const db = new Database(":memory:");
+    applyMigrations(db);
+    db.exec(`PRAGMA user_version = ${V - 1}`);
+    seed(db);
+    applyMigrations(db);
+    expect(addedAt(db, "a@example.test")).toBe(100);
+    expect(addedAt(db, "b@example.test")).toBe(9_000);
+    expect(addedAt(db, "c@example.test")).toBe(50);
+  });
+
+  it("re-applying is a no-op: one last_synced_at column, same added_at", () => {
+    const db = new Database(":memory:");
+    applyMigrations(db);
+    db.exec(`PRAGMA user_version = ${V - 1}`);
+    seed(db);
+    applyMigrations(db);
+    db.exec(`PRAGMA user_version = ${V - 1}`);
+    applyMigrations(db);
+    expect(accountCols(db).filter((c) => c === "last_synced_at")).toHaveLength(1);
+    expect(addedAt(db, "a@example.test")).toBe(100);
   });
 });

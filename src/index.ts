@@ -285,6 +285,9 @@ export async function main(opts: MainOptions = {}): Promise<MainResult> {
     onTickComplete: (summary: TickSummary) => {
       logger.info(
         `sync tick complete: ${summary.accounts} account(s), ` +
+          (summary.profiles !== summary.accounts
+            ? `${summary.profiles} profile(s), `
+            : "") +
           `${summary.okCount} ok, ${summary.errorCount} error(s)`,
       );
     },

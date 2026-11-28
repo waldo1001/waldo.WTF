@@ -42,6 +42,8 @@ export function buildRemediationPrompt(input: RemediationInput): string {
       return vivaDriftPrompt(input);
     case "never-synced":
       return neverSyncedPrompt(input);
+    case "account-missing-from-auth":
+      return accountMissingPrompt(input);
     case "unknown-error":
       return unknownErrorPrompt(input, safeErr);
   }
@@ -175,6 +177,17 @@ function neverSyncedPrompt(input: RemediationInput): string {
     `Check the container logs for errors from the first tick:`,
     ``,
     `    docker compose logs --tail=200 waldo-wtf | grep ${input.account}`,
+  ].join("\n");
+}
+
+function accountMissingPrompt(input: RemediationInput): string {
+  return [
+    `Account ${input.account} is known to the lake but was not found in the`,
+    `MSAL auth cache by the recent sync ticks, so it is no longer synced.`,
+    `Stored messages are kept. To resume syncing, the account owner must log`,
+    `in again (device-code flow; never triggered automatically):`,
+    ``,
+    `    tsx src/cli.ts --add-account`,
   ].join("\n");
 }
 

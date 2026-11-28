@@ -3,6 +3,7 @@ import { FakeClock } from "../../testing/fake-clock.js";
 import { InMemoryMessageStore } from "../../testing/in-memory-message-store.js";
 import { InMemoryVivaSubscriptionStore } from "../../testing/in-memory-viva-subscription-store.js";
 import {
+  ACCOUNT_MISSING_GRACE_MS,
   DIAGNOSE_SYNC_HEALTH_TOOL,
   handleDiagnoseSyncHealth,
 } from "./diagnose-sync-health.js";
@@ -725,5 +726,86 @@ describe("handleDiagnoseSyncHealth — AC-D1..D19", () => {
     expect(result.summary.bySeverity.error).toBe(1);
     expect(result.summary.bySeverity.warn).toBe(1);
     expect(result.summary.bySeverity.info).toBe(0);
+  });
+});
+
+describe("diagnose_sync_health account missing from auth (Jarvis F)", () => {
+  const seedOk = async (store: InMemoryMessageStore, username: string, lastSyncedAt?: Date) => {
+    await store.upsertAccount({
+      username,
+      addedAt: new Date("2026-04-01T00:00:00Z"),
+      ...(lastSyncedAt !== undefined && { lastSyncedAt }),
+    });
+    await store.appendSyncLog({
+      ts: new Date(new Date(NOW).getTime() - 2 * MIN),
+      account: username,
+      source: "outlook",
+      status: "ok",
+      messagesAdded: 0,
+    });
+  };
+
+  it("flags an account whose lastSyncedAt lags the newest one by more than the grace period", async () => {
+    const store = new InMemoryMessageStore();
+    const now = new Date(NOW).getTime();
+    await seedOk(store, "live@example.test", new Date(now - 3 * MIN));
+    await seedOk(store, "gone@example.test", new Date(now - 3 * HOUR));
+    const result = await handleDiagnoseSyncHealth(store, undefined, clockAt());
+    const f = result.findings.filter((x) => x.category === "account-missing-from-auth");
+    expect(f).toHaveLength(1);
+    expect(f[0]?.account).toBe("gone@example.test");
+    expect(f[0]?.severity).toBe("warn");
+    expect(f[0]?.remediationPrompt).toContain("--add-account");
+    expect(result.summary.byCategory["account-missing-from-auth"]).toBe(1);
+    expect(f[0]?.id).toBe("account-missing-from-auth:gone@example.test");
+    expect(f[0]?.summary).toContain("not found in the auth cache");
+    expect(f[0]?.evidence).toStrictEqual({
+      account: "gone@example.test",
+      lastSyncedAt: new Date(now - 3 * HOUR).toISOString(),
+      newestAccountSyncedAt: new Date(now - 3 * MIN).toISOString(),
+    });
+  });
+
+  it("a lag of exactly the grace period is not yet a finding; one millisecond more is", async () => {
+    const now = new Date(NOW).getTime();
+    const at = async (lagMs: number) => {
+      const store = new InMemoryMessageStore();
+      await seedOk(store, "live@example.test", new Date(now));
+      await seedOk(store, "lag@example.test", new Date(now - lagMs));
+      const r = await handleDiagnoseSyncHealth(store, undefined, clockAt());
+      return r.findings.filter((x) => x.category === "account-missing-from-auth").length;
+    };
+    expect(await at(ACCOUNT_MISSING_GRACE_MS)).toBe(0);
+    expect(await at(ACCOUNT_MISSING_GRACE_MS + 1)).toBe(1);
+  });
+
+  it("flags an account with no lastSyncedAt once another account has synced past the grace period", async () => {
+    const store = new InMemoryMessageStore();
+    const now = new Date(NOW).getTime();
+    await seedOk(store, "live@example.test", new Date(now - 3 * MIN));
+    await seedOk(store, "never@example.test");
+    // live has been stamped for longer than the grace period: its first stamp is old enough.
+    await store.upsertAccount({ username: "live@example.test", addedAt: new Date("2026-04-01T00:00:00Z"), lastSyncedAt: new Date(now - 3 * MIN) });
+    const result = await handleDiagnoseSyncHealth(store, undefined, clockAt());
+    const ids = result.findings.filter((x) => x.category === "account-missing-from-auth").map((x) => x.account);
+    expect(ids).toEqual(["never@example.test"]);
+    const f = result.findings.find((x) => x.account === "never@example.test");
+    expect(f?.evidence).toStrictEqual({
+      account: "never@example.test",
+      newestAccountSyncedAt: new Date(now - 3 * MIN).toISOString(),
+    });
+  });
+
+  it("no finding when every account was stamped within the grace period, or none has a stamp yet", async () => {
+    const store = new InMemoryMessageStore();
+    const now = new Date(NOW).getTime();
+    await seedOk(store, "a@example.test", new Date(now - 3 * MIN));
+    await seedOk(store, "b@example.test", new Date(now - 20 * MIN));
+    const r1 = await handleDiagnoseSyncHealth(store, undefined, clockAt());
+    expect(r1.findings.filter((x) => x.category === "account-missing-from-auth")).toEqual([]);
+    const store2 = new InMemoryMessageStore();
+    await seedOk(store2, "c@example.test");
+    const r2 = await handleDiagnoseSyncHealth(store2, undefined, clockAt());
+    expect(r2.findings.filter((x) => x.category === "account-missing-from-auth")).toEqual([]);
   });
 });

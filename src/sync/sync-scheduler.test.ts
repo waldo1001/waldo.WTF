@@ -869,7 +869,7 @@ describe("SyncScheduler", () => {
     expect(calendarRows).toHaveLength(2);
     expect(calendarRows.every((r) => r.status === "ok")).toBe(true);
     // 3 accounts x (inbox + sent) = 6, plus the 2 calendar rows = 8 ok, 0 error.
-    expect(summary).toEqual({ accounts: 3, okCount: 8, errorCount: 0 });
+    expect(summary).toEqual({ accounts: 3, profiles: 3, okCount: 8, errorCount: 0 });
     expect(calendar.calls.map((c) => c.account).sort()).toEqual(
       [a1.username, a2.username].sort(),
     );
@@ -1123,7 +1123,7 @@ describe("SyncScheduler", () => {
       true,
     );
     // 3 accounts x (inbox + sent) = 6, plus the 1 transcripts row = 7 ok.
-    expect(summary).toEqual({ accounts: 3, okCount: 7, errorCount: 0 });
+    expect(summary).toEqual({ accounts: 3, profiles: 3, okCount: 7, errorCount: 0 });
   });
 
   it("transcripts dep present but calendarAccounts absent: transcripts block is skipped entirely, no crash", async () => {
@@ -1254,7 +1254,7 @@ describe("SyncScheduler", () => {
     expect(row?.errorMessage).toContain(TRANSCRIPT_SCOPES.join(", "));
     expect(row?.errorMessage).toContain("Transcript scope not consented");
     // inbox + sent = 2 ok, plus the 1 transcripts error = 1 error.
-    expect(summary).toEqual({ accounts: 1, okCount: 2, errorCount: 1 });
+    expect(summary).toEqual({ accounts: 1, profiles: 1, okCount: 2, errorCount: 1 });
   });
 
   it("runOnce invokes onTickComplete with the tick summary after sync_log writes", async () => {
@@ -1778,5 +1778,56 @@ describe("SyncScheduler Outlook mail state wiring (Jarvis D)", () => {
       "outlook sync removals: folder=inbox removed=1 resolved=1 unresolved=0",
       "outlook sync removals: folder=sentItems removed=1 resolved=1 unresolved=0",
     ]);
+  });
+});
+
+describe("SyncScheduler accounts bookkeeping (Jarvis F)", () => {
+  const steps = (n: number) =>
+    Array.from({ length: n }, () => [
+      { kind: "ok" as const, response: ok({ value: [], "@odata.deltaLink": "d" }) },
+      sentOk,
+    ]).flat();
+
+  it("stamps lastSyncedAt with the tick time and keeps addedAt at first seen across ticks", async () => {
+    const a1 = acc("alice");
+    const store = new InMemoryMessageStore();
+    const graph = new FakeGraphClient({ steps: steps(2) });
+    const auth = new FakeAuthClient({
+      accounts: [a1],
+      tokens: new Map([[a1.homeAccountId, tok(a1)]]),
+    });
+    const clock = new FakeClock(new Date("2026-04-13T12:00:00Z"));
+    const timer = makeFakeSetTimer();
+    const scheduler = new SyncScheduler({
+      auth, graph, store, clock, setTimer: timer.setTimer, intervalMs: 1000,
+    });
+    await scheduler.runOnce();
+    clock.advance(5 * 60 * 1000);
+    await scheduler.runOnce();
+    const [row] = await store.listAccounts();
+    expect(row?.addedAt.toISOString()).toBe("2026-04-13T12:00:00.000Z");
+    expect(row?.lastSyncedAt?.toISOString()).toBe("2026-04-13T12:05:00.000Z");
+  });
+
+  it("tick summary counts distinct usernames as accounts and MSAL entries as profiles", async () => {
+    const home = acc("alice");
+    const guest: Account = { ...home, tenantId: "t-guest" };
+    const store = new InMemoryMessageStore();
+    const graph = new FakeGraphClient({ steps: steps(2) });
+    const auth = new FakeAuthClient({
+      accounts: [home, guest],
+      tokens: new Map([[home.homeAccountId, tok(home)]]),
+    });
+    const clock = new FakeClock(new Date("2026-04-13T12:00:00Z"));
+    const timer = makeFakeSetTimer();
+    const summaries: TickSummary[] = [];
+    const scheduler = new SyncScheduler({
+      auth, graph, store, clock, setTimer: timer.setTimer, intervalMs: 1000,
+      onTickComplete: (s) => summaries.push(s),
+    });
+    await scheduler.runOnce();
+    expect(summaries).toHaveLength(1);
+    expect(summaries[0]?.accounts).toBe(1);
+    expect(summaries[0]?.profiles).toBe(2);
   });
 });

@@ -2,11 +2,12 @@ import type { Database } from "better-sqlite3";
 import { hashToken } from "../auth/oauth/token-hash.js";
 import { subjectKey } from "../text/subject-key.js";
 
-export const CURRENT_SCHEMA_VERSION = 24;
+export const CURRENT_SCHEMA_VERSION = 25;
 
 // Jarvis B (thread navigation), on top of item A's v22.
 export const THREAD_NAVIGATION_MIGRATION = 23;
 export const MAIL_STATE_MIGRATION = 24;
+export const ACCOUNTS_FIRST_SEEN_MIGRATION = 25;
 
 const MIGRATION_1 = `
 CREATE TABLE IF NOT EXISTS messages (
@@ -714,6 +715,29 @@ function migrateMailState(db: Database): void {
   db.exec(MIGRATION_24_BACKFILL);
 }
 
+// v25 (Jarvis F): accounts.added_at means "first seen" and stops moving.
+// Until v24 every sync tick overwrote added_at with the tick time, so the
+// real dates are lost. The closest recorded fact is the first time the lake
+// stored data for the account: min(messages.imported_at). It only replaces
+// added_at when earlier. last_synced_at is the last tick that found the
+// account in the auth cache (NULL = not synced since this migration).
+function migrateAccountsFirstSeen(db: Database): void {
+  const cols = db.prepare("PRAGMA table_info(accounts)").all() as {
+    name: string;
+  }[];
+  if (cols.length === 0) return;
+  if (!cols.some((c) => c.name === "last_synced_at")) {
+    db.exec("ALTER TABLE accounts ADD COLUMN last_synced_at INTEGER");
+  }
+  db.exec(`
+    UPDATE accounts SET added_at = (
+      SELECT min(m.imported_at) FROM messages m WHERE m.account = accounts.username
+    )
+    WHERE (SELECT min(m.imported_at) FROM messages m WHERE m.account = accounts.username)
+          < added_at;
+  `);
+}
+
 export function applyMigrations(db: Database): void {
   const current = (
     db.prepare("PRAGMA user_version").get() as { user_version: number }
@@ -795,6 +819,9 @@ export function applyMigrations(db: Database): void {
     }
     if (current < MAIL_STATE_MIGRATION) {
       migrateMailState(db);
+    }
+    if (current < ACCOUNTS_FIRST_SEEN_MIGRATION) {
+      migrateAccountsFirstSeen(db);
     }
     db.exec(`PRAGMA user_version = ${CURRENT_SCHEMA_VERSION}`);
   });

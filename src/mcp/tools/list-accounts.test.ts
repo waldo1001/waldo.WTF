@@ -100,3 +100,35 @@ describe("list_accounts pinned shape (Jarvis A)", () => {
     });
   });
 });
+
+describe("list_accounts lastSyncedAt (Jarvis F)", () => {
+  it("projects lastSyncedAt as ISO when the store has it, and keeps addedAt first seen", async () => {
+    const store = new InMemoryMessageStore();
+    await store.upsertAccount({
+      username: "a@example.test",
+      addedAt: new Date("2026-04-01T00:00:00Z"),
+      lastSyncedAt: new Date("2026-04-01T00:00:00Z"),
+    });
+    await store.upsertAccount({
+      username: "a@example.test",
+      addedAt: new Date("2026-04-13T11:55:00Z"),
+      lastSyncedAt: new Date("2026-04-13T11:55:00Z"),
+    });
+    const result = await handleListAccounts(store, clock);
+    expect(result).toStrictEqual({
+      count: 1,
+      accounts: [
+        {
+          username: "a@example.test",
+          addedAt: "2026-04-01T00:00:00.000Z",
+          lastSyncedAt: "2026-04-13T11:55:00.000Z",
+        },
+      ],
+    });
+  });
+
+  it("describes addedAt as first seen and lastSyncedAt absence", () => {
+    expect(LIST_ACCOUNTS_TOOL.description).toContain("addedAt");
+    expect(LIST_ACCOUNTS_TOOL.description).toContain("lastSyncedAt");
+  });
+});

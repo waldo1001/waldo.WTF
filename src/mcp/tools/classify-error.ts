@@ -6,6 +6,7 @@ export type FindingCategory =
   | "repeated-failure"
   | "viva-sub-drift"
   | "never-synced"
+  | "account-missing-from-auth"
   | "unknown-error";
 
 export function classifyError(raw: string): FindingCategory {
