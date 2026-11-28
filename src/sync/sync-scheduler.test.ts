@@ -1745,7 +1745,9 @@ describe("SyncScheduler Outlook mail state wiring (Jarvis D)", () => {
         { kind: "ok", response: ok({ value: [removed("m1")], "@odata.deltaLink": "i2" }) },
         sentOk,
         { kind: "ok", response: ok({ value: [removed("m2")], "@odata.deltaLink": "i3" }) },
-        sentOk,
+        { kind: "ok", response: ok({ value: [full("s1")], "@odata.deltaLink": "s3" }) },
+        { kind: "ok", response: ok({ value: [], "@odata.deltaLink": "i4" }) },
+        { kind: "ok", response: ok({ value: [removed("s1")], "@odata.deltaLink": "s4" }) },
       ],
       byInternetMessageId: {
         "<m1@x.invalid>": [{ id: "n1", parentFolderId: "f-arch" }],
@@ -1767,12 +1769,14 @@ describe("SyncScheduler Outlook mail state wiring (Jarvis D)", () => {
     await scheduler.runOnce();
     await scheduler.runOnce();
     await scheduler.runOnce();
+    await scheduler.runOnce();
 
     expect((await store.getMessage(`outlook:${a.username}:m2`))?.location).toBe("archive");
     expect(graph.lookups.filter((l) => l.method === "getWellKnownFolderId")).toHaveLength(5);
     expect(logs.filter((l) => l.startsWith("outlook sync removals:"))).toEqual([
       "outlook sync removals: folder=inbox removed=1 resolved=1 unresolved=0",
       "outlook sync removals: folder=inbox removed=1 resolved=1 unresolved=0",
+      "outlook sync removals: folder=sentItems removed=1 resolved=1 unresolved=0",
     ]);
   });
 });

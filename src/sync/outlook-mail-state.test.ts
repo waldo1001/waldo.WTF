@@ -39,6 +39,10 @@ describe("mailStateFrom", () => {
 
   it("omits keys the payload does not carry (unknown stays unknown)", () => {
     expect(mailStateFrom(g({ isRead: true }))).toEqual({ isRead: true });
+    expect(mailStateFrom(g({ importance: "normal", flag: { flagStatus: "notFlagged" } }))).toEqual({
+      importance: "normal",
+      flagStatus: "notFlagged",
+    });
     expect(mailStateFrom(g({}))).toEqual({});
   });
 

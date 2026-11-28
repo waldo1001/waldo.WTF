@@ -295,7 +295,28 @@ export function runMailStateContract(
         }),
       ]);
       expect(await store.getMessage(`outlook:${ACC}:t1`)).not.toBeNull();
-      expect(await store.getMessage(`outlook:${ACC}:t2`)).not.toBeNull();
+      expect((await store.getMessage(`outlook:${ACC}:t2`))?.locationChangedAt).toEqual(at(6));
+    });
+
+    it("a live Sent Items upsert also supersedes the tombstone", async () => {
+      const { store } = await factory();
+      await store.upsertMessages([mail("t1", { internetMessageId: "<s@example.test>" })]);
+      await store.tombstoneMessage({ id: `outlook:${ACC}:t1`, location: "deletedItems", at: at(5) });
+      await store.upsertMessages([
+        mail("t2", { internetMessageId: "<s@example.test>", location: "sentItems" }),
+      ]);
+      expect(await store.getMessage(`outlook:${ACC}:t1`)).toBeNull();
+    });
+
+    it("patchMessageState writes a given importance", async () => {
+      const { store } = await factory();
+      await store.upsertMessages([mail("m1", { importance: "low" })]);
+      await store.patchMessageState(`outlook:${ACC}:m1`, {
+        importance: "high",
+        rawJsonPatch: JSON.stringify({ importance: "high" }),
+        importedAt: at(30),
+      });
+      expect((await store.getMessage(`outlook:${ACC}:m1`))?.importance).toBe("high");
     });
 
     it("searchMessages hides tombstones by default and shows them with includeRemoved; non-Outlook rows always count", async () => {
