@@ -3,21 +3,11 @@ import {
   conversationIndexFromRawJson,
   decodeConversationIndex,
 } from "./conversation-index.js";
+import { syntheticConversationIndex } from "../testing/conversation-index-fixture.js";
 
-// Synthetic Outlook conversationIndex: 0x01, top 5 bytes of the FILETIME,
-// a 16-byte GUID, then 5 bytes per reply level (MS-OXOMSG 2.2.1.3).
-const EPOCH_DIFF_MS = 11_644_473_600_000n;
-function header(at: Date, guidByte: number): Buffer {
-  const ft = (BigInt(at.getTime()) + EPOCH_DIFF_MS) * 10_000n;
-  const top = ft >> 24n;
-  const b = Buffer.alloc(22);
-  b[0] = 0x01;
-  for (let i = 0; i < 5; i++) {
-    b[1 + i] = Number((top >> BigInt(8 * (4 - i))) & 0xffn);
-  }
-  b.fill(guidByte, 6, 22);
-  return b;
-}
+// Header bytes built locally so the malformed cases can be cut from them.
+const header = (at: Date, guidByte: number): Buffer =>
+  Buffer.from(syntheticConversationIndex(at, 0, guidByte), "base64");
 const encode = (b: Buffer): string => b.toString("base64");
 
 describe("decodeConversationIndex", () => {

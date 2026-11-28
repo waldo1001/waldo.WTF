@@ -52,6 +52,7 @@ describe("createMcpServer (SDK, in-memory transport)", () => {
       "add_steering_rule",
       "diagnose_sync_health",
       "find_events",
+      "find_related",
       "get_event",
       "get_event_transcript",
       "get_recent_activity",
@@ -211,6 +212,39 @@ describe("createMcpServer (SDK, in-memory transport)", () => {
     expect(parsed.threads[0]?.threadId).toBe("General chat (BC Dev Talk)");
     expect(parsed.threads[0]?.newestSentAt).toBe("2026-04-21T08:00:00.000Z");
     expect(parsed.threads[1]?.threadId).toBe("General chat");
+  });
+
+  it("routes find_related to its handler (jarvis B)", async () => {
+    await store.upsertMessages([
+      mkMessage({
+        id: "outlook:a@example.test:fr-1",
+        source: "outlook",
+        threadId: "conv-1",
+        threadName: "Quarterly planning review",
+        sentAt: new Date("2026-04-13T08:00:00Z"),
+      }),
+      mkMessage({
+        id: "outlook:a@example.test:fr-2",
+        source: "outlook",
+        threadId: "conv-2",
+        threadName: "RE: Quarterly planning review",
+        sentAt: new Date("2026-04-13T09:00:00Z"),
+      }),
+    ]);
+    const res = await client.callTool({
+      name: "find_related",
+      arguments: { message_id: "outlook:a@example.test:fr-1" },
+    });
+    const content = res.content as Array<{ type: string; text: string }>;
+    const parsed = JSON.parse(content[0]!.text) as {
+      count: number;
+      threads: Array<{ threadId: string; reasons: string[] }>;
+    };
+    expect(parsed.count).toBe(1);
+    expect(parsed.threads[0]).toMatchObject({
+      threadId: "conv-2",
+      reasons: ["same_subject"],
+    });
   });
 
   it("wraps get_recent_activity result in a text content block", async () => {

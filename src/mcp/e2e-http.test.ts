@@ -118,6 +118,7 @@ describe("MCP HTTP server end-to-end (SQLite + SDK client over HTTP)", () => {
       "add_steering_rule",
       "diagnose_sync_health",
       "find_events",
+      "find_related",
       "get_event",
       "get_event_transcript",
       "get_recent_activity",

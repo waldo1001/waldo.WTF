@@ -152,6 +152,7 @@ Assert the JSON-RPC response (which arrives as an SSE frame beginning
 - `search`
 - `get_thread`
 - `list_threads`
+- `find_related`
 - `list_accounts`
 - `find_events`
 - `get_event`

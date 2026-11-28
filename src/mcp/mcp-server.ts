@@ -58,6 +58,11 @@ import {
   handleListAccounts,
 } from "./tools/list-accounts.js";
 import {
+  FIND_RELATED_TOOL,
+  handleFindRelated,
+  type FindRelatedParams,
+} from "./tools/find-related.js";
+import {
   LIST_THREADS_TOOL,
   handleListThreads,
   type ListThreadsParams,
@@ -101,6 +106,7 @@ const TOOL_DESCRIPTORS = [
   GET_THREAD_TOOL,
   LIST_ACCOUNTS_TOOL,
   LIST_THREADS_TOOL,
+  FIND_RELATED_TOOL,
   DIAGNOSE_SYNC_HEALTH_TOOL,
   GET_STEERING_TOOL,
   ADD_STEERING_RULE_TOOL,
@@ -123,6 +129,8 @@ const TOOL_HANDLERS: Record<string, ToolHandler> = {
   [LIST_ACCOUNTS_TOOL.name]: (ctx) => handleListAccounts(ctx.store, ctx.clock),
   [LIST_THREADS_TOOL.name]: (ctx, args) =>
     handleListThreads(ctx.store, ctx.clock, args as ListThreadsParams),
+  [FIND_RELATED_TOOL.name]: (ctx, args) =>
+    handleFindRelated(ctx.store, ctx.clock, args as FindRelatedParams),
   [DIAGNOSE_SYNC_HEALTH_TOOL.name]: (ctx) =>
     handleDiagnoseSyncHealth(ctx.store, ctx.vivaSubs, ctx.clock),
   [GET_STEERING_TOOL.name]: (ctx) => handleGetSteering(ctx.steering, ctx.clock),
