@@ -70,6 +70,7 @@ export type InMemoryMessageStoreCall =
   | { method: "getRecentMessages"; opts: GetRecentMessagesOptions }
   | { method: "getThread"; opts: GetThreadOptions }
   | { method: "getThreadWindow"; opts: GetThreadWindowOptions }
+  | { method: "getSenderNamesForThreads"; threadIds: readonly string[] }
   | { method: "findRelatedThreads"; opts: FindRelatedThreadsOptions }
   | {
       method: "listThreadSummaries";
@@ -531,6 +532,7 @@ export class InMemoryMessageStore implements MessageStore {
   async getSenderNamesForThreads(
     threadIds: readonly string[],
   ): Promise<ReadonlyMap<string, string>> {
+    this.calls.push({ method: "getSenderNamesForThreads", threadIds });
     const wanted = new Set(threadIds);
     const rows = [...this.messages.values()]
       .filter(

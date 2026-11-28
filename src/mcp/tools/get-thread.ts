@@ -6,15 +6,26 @@ import {
   type ThreadWindowAnchor,
 } from "../../store/message-store.js";
 import type { ChatType, Message, MessageSource } from "../../store/types.js";
-import { MAX_TOTAL_BODY_CHARS, projectBody } from "./body-projection.js";
+import {
+  MAX_TOTAL_BODY_CHARS,
+  plainText,
+  projectBody,
+  snippetOf,
+} from "./body-projection.js";
 import {
   IDENTITY_FIELDS_DESCRIPTION,
   projectIdentity,
   type ProjectedIdentity,
 } from "./identity-projection.js";
 import { InvalidParamsError } from "./get-recent-activity.js";
-
-const SNIPPET_MAX = 280;
+import {
+  EXCLUDE_SYSTEM_EVENTS_DESCRIPTION,
+  TEAMS_CONTENT_FIELDS_DESCRIPTION,
+  loadTeamsContentContext,
+  projectTeamsContent,
+  type ProjectedTeamsContent,
+  type TeamsContentContext,
+} from "./teams-content-projection.js";
 
 export interface GetThreadParams {
   readonly thread_id: string;
@@ -25,9 +36,12 @@ export interface GetThreadParams {
   readonly after?: string;
   readonly around_message_id?: string;
   readonly around_time?: string;
+  readonly exclude_system_events?: boolean;
 }
 
-export interface ProjectedThreadMessage extends ProjectedIdentity {
+export interface ProjectedThreadMessage
+  extends ProjectedIdentity,
+    ProjectedTeamsContent {
   readonly id: string;
   readonly source: MessageSource;
   readonly account: string;
@@ -74,6 +88,8 @@ export const GET_THREAD_TOOL = {
     "`fromMe: true` (existing) is emitted only for owner messages; prefer `byOwner`, which also distinguishes \"not the owner\" from \"unknown\".",
     "",
     IDENTITY_FIELDS_DESCRIPTION,
+    "",
+    TEAMS_CONTENT_FIELDS_DESCRIPTION,
   ].join("\n"),
   inputSchema: {
     type: "object",
@@ -115,6 +131,10 @@ export const GET_THREAD_TOOL = {
         minLength: 1,
         description:
           "Centre the window on this message (an `id` from a prior result; it must belong to `thread_id`). Up to (limit-1)/2 messages before it, the message itself (`isAnchor: true`), the rest after. Not combinable with other window params.",
+      },
+      exclude_system_events: {
+        type: "boolean",
+        description: `${EXCLUDE_SYSTEM_EVENTS_DESCRIPTION} hasMoreBefore / hasMoreAfter then refer to non-system messages. An around_message_id that points at a system event is still returned as the anchor.`,
       },
       around_time: {
         type: "string",
@@ -159,25 +179,33 @@ export async function handleGetThread(
   ) {
     throw new InvalidParamsError("from_start must be a boolean");
   }
+  if (
+    params.exclude_system_events !== undefined &&
+    typeof params.exclude_system_events !== "boolean"
+  ) {
+    throw new InvalidParamsError("exclude_system_events must be a boolean");
+  }
   const anchor = await resolveAnchor(store, threadId, params);
   const window = await store.getThreadWindow({
     threadId,
     ...(limit !== undefined && { limit }),
     anchor,
+    ...(params.exclude_system_events === true && { excludeSystemEvents: true }),
   });
   const rows = window.messages;
+  const teamsCtx = await loadTeamsContentContext(store, rows);
   const anchorId =
     anchor.kind === "aroundMessage" ? anchor.id : undefined;
   const includeBody = params.include_body === true;
   let remaining = MAX_TOTAL_BODY_CHARS;
   let exhausted = false;
   const messages = rows.map((m) => {
-    const core = projectCore(m);
+    const core = projectCore(m, teamsCtx);
     const base = m.id === anchorId ? { ...core, isAnchor: true as const } : core;
     if (!includeBody) return base;
     const bp = projectBody(m, remaining);
     if (bp.body === undefined) {
-      if (m.body !== undefined) exhausted = true;
+      if (plainText(m) !== undefined) exhausted = true;
       return base;
     }
     remaining -= bp.consumed;
@@ -274,14 +302,11 @@ function optionalIso(value: unknown, name: string): Date | undefined {
   return parsed;
 }
 
-function snippetFrom(m: Message): string | undefined {
-  const raw = m.body ?? m.bodyHtml;
-  if (raw === undefined) return undefined;
-  return raw.length > SNIPPET_MAX ? raw.slice(0, SNIPPET_MAX) : raw;
-}
-
-function projectCore(m: Message): ProjectedThreadMessage {
-  const snippet = snippetFrom(m);
+function projectCore(
+  m: Message,
+  teamsCtx: TeamsContentContext,
+): ProjectedThreadMessage {
+  const snippet = snippetOf(m);
   return {
     id: m.id,
     source: m.source,
@@ -297,5 +322,6 @@ function projectCore(m: Message): ProjectedThreadMessage {
     ...(m.mentions !== undefined && { mentions: m.mentions }),
     ...(m.fromMe === true && { fromMe: true as const }),
     ...projectIdentity(m),
+    ...projectTeamsContent(m, teamsCtx),
   };
 }

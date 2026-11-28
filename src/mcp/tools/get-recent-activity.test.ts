@@ -338,7 +338,7 @@ describe("handleGetRecentActivity", () => {
     expect(result.messages[0]?.source).toBe("teams");
   });
 
-  it("falls back to bodyHtml for snippet when body is undefined", async () => {
+  it("falls back to the plain text of bodyHtml for snippet when body is undefined (Jarvis C)", async () => {
     const store = new InMemoryMessageStore({
       seed: {
         messages: [
@@ -356,7 +356,7 @@ describe("handleGetRecentActivity", () => {
       hours: 2,
       kinds: ["message"],
     })) as LegacyGetRecentActivityResult;
-    expect(result.messages[0]?.snippet).toBe("<p>richtext</p>");
+    expect(result.messages[0]?.snippet).toBe("richtext");
   });
 
   it("truncates bodyHtml fallback to SNIPPET_MAX", async () => {

@@ -3,7 +3,9 @@ import type { Message } from "../../store/types.js";
 import {
   MAX_BODY_CHARS,
   TRUNCATION_SENTINEL,
+  plainText,
   projectBody,
+  snippetOf,
 } from "./body-projection.js";
 
 const mk = (overrides: Partial<Message> = {}): Message => ({
@@ -56,3 +58,37 @@ describe("projectBody", () => {
     expect(result).not.toHaveProperty("body");
   });
 });
+
+describe("plainText / snippetOf (Jarvis C)", () => {
+  it("prefers the stored body", () => {
+    expect(plainText(mk({ body: "stored", bodyHtml: "<p>html</p>" }))).toBe("stored");
+  });
+
+  it("falls back to the Teams converter for a Teams row without body", () => {
+    const rawJson = JSON.stringify({
+      body: { contentType: "html", content: '<p>x</p><img src="y">' },
+    });
+    expect(plainText(mk({ bodyHtml: '<p>x</p><img src="y">', rawJson }))).toBe("x\n[image]");
+  });
+
+  it("falls back to htmlToText for non-Teams rows or an unusable payload", () => {
+    expect(plainText(mk({ source: "outlook", bodyHtml: "<p>mail</p>" }))).toBe("mail");
+    expect(plainText(mk({ bodyHtml: "<p>teams</p>", rawJson: "{oops" }))).toBe("teams");
+    expect(plainText(mk({ bodyHtml: "<p>teams</p>", rawJson: "{}" }))).toBe("teams");
+  });
+
+  it("returns undefined when there is neither body nor bodyHtml", () => {
+    expect(plainText(mk())).toBeUndefined();
+    expect(snippetOf(mk())).toBeUndefined();
+  });
+
+  it("projectBody uses the fallback text", () => {
+    expect(projectBody(mk({ bodyHtml: "<p>hi</p>" }), 400_000)).toEqual({ body: "hi", consumed: 2 });
+  });
+
+  it("snippetOf cuts the plain text at 280 characters and never returns html", () => {
+    expect(snippetOf(mk({ body: "y".repeat(300) }))).toBe("y".repeat(280));
+    expect(snippetOf(mk({ bodyHtml: "<p>short</p>" }))).toBe("short");
+  });
+});
+

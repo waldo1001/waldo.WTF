@@ -149,7 +149,7 @@ describe("handleGetThread", () => {
     expect((m as unknown as { rawJson?: unknown }).rawJson).toBeUndefined();
   });
 
-  it("falls back to bodyHtml for the snippet when body is missing", async () => {
+  it("falls back to the plain text of bodyHtml for the snippet when body is missing (Jarvis C)", async () => {
     const store = new InMemoryMessageStore({
       seed: {
         messages: [
@@ -164,7 +164,7 @@ describe("handleGetThread", () => {
     const result = await handleGetThread(store, clock, {
       thread_id: "chat-1",
     });
-    expect(result.messages[0]?.snippet).toBe("<p>hi html</p>");
+    expect(result.messages[0]?.snippet).toBe("hi html");
   });
 
   it("omits snippet when neither body nor bodyHtml is set", async () => {
@@ -553,7 +553,8 @@ describe("handleGetThread pinned existing shape (jarvis B)", () => {
           threadId: "chat-pin",
           threadName: "Pinned chat",
           sentAt: "2026-04-13T10:00:00.000Z",
-          snippet: "<p>second</p>",
+          // Jarvis C: snippet value is plain text now (was raw HTML); key unchanged.
+          snippet: "second",
           fromMe: true,
         },
       ],

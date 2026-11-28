@@ -11,6 +11,15 @@ import {
   projectIdentity,
   type ProjectedIdentity,
 } from "./identity-projection.js";
+import { snippetOf } from "./body-projection.js";
+import {
+  EXCLUDE_SYSTEM_EVENTS_DESCRIPTION,
+  TEAMS_CONTENT_FIELDS_DESCRIPTION,
+  loadTeamsContentContext,
+  projectTeamsContent,
+  type ProjectedTeamsContent,
+  type TeamsContentContext,
+} from "./teams-content-projection.js";
 
 export class InvalidParamsError extends Error {
   constructor(message: string) {
@@ -32,7 +41,6 @@ const DEFAULT_KINDS: readonly ActivityKind[] = ["message", "event"];
 
 const MAX_HOURS = 720;
 const DEFAULT_LIMIT = 200;
-const SNIPPET_MAX = 280;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_EVENT_WINDOW_FORWARD_DAYS = 7;
 
@@ -43,9 +51,12 @@ export interface GetRecentActivityParams {
   readonly include_muted?: boolean;
   readonly kinds?: readonly ActivityKind[];
   readonly to?: string;
+  readonly exclude_system_events?: boolean;
 }
 
-export interface ProjectedMessage extends ProjectedIdentity {
+export interface ProjectedMessage
+  extends ProjectedIdentity,
+    ProjectedTeamsContent {
   readonly id: string;
   readonly source: MessageSource;
   readonly account: string;
@@ -96,6 +107,8 @@ export const GET_RECENT_ACTIVITY_TOOL = {
     "`replied` reflects whether the latest in-window message of the thread was sent by the owner.",
     "",
     IDENTITY_FIELDS_DESCRIPTION,
+    "",
+    TEAMS_CONTENT_FIELDS_DESCRIPTION,
   ].join("\n"),
   inputSchema: {
     type: "object",
@@ -137,6 +150,10 @@ export const GET_RECENT_ACTIVITY_TOOL = {
         description:
           "ISO datetime upper bound. Default now, or now + 7 days when kinds includes \"event\".",
       },
+      exclude_system_events: {
+        type: "boolean",
+        description: `${EXCLUDE_SYSTEM_EVENTS_DESCRIPTION} Only applies to message items.`,
+      },
     },
     required: ["hours"],
     additionalProperties: false,
@@ -170,6 +187,13 @@ export async function handleGetRecentActivity(
     }
   }
   const kinds = normalizeKinds(params.kinds);
+  if (
+    params.exclude_system_events !== undefined &&
+    typeof params.exclude_system_events !== "boolean"
+  ) {
+    throw new InvalidParamsError("exclude_system_events must be a boolean");
+  }
+  const excludeSystemEvents = params.exclude_system_events === true;
 
   const since = new Date(clock.now().getTime() - hours * 3600 * 1000);
   const includeMuted = params.include_muted === true;
@@ -181,12 +205,14 @@ export async function handleGetRecentActivity(
       ...(params.accounts !== undefined && { accounts: params.accounts }),
       limit: DEFAULT_LIMIT,
       includeMuted,
+      ...(excludeSystemEvents && { excludeSystemEvents: true }),
     });
     const hint = mutedHint(includeMuted, mutedCount);
     const repliedByThread = computeRepliedByThread(messages);
+    const teamsCtx = await loadTeamsContentContext(store, messages);
     return {
       count: messages.length,
-      messages: messages.map((m) => project(m, repliedByThread)),
+      messages: messages.map((m) => project(m, repliedByThread, teamsCtx)),
       muted_count: mutedCount,
       ...(hint !== undefined && { steering_hint: hint }),
     };
@@ -208,6 +234,7 @@ export async function handleGetRecentActivity(
     ...(params.sources !== undefined && { sources: params.sources }),
     ...(params.accounts !== undefined && { accounts: params.accounts }),
     includeMuted,
+    ...(excludeSystemEvents && { excludeSystemEvents: true }),
   });
   const hint = mutedHint(includeMuted, mutedCount);
   const messageItems = items
@@ -216,6 +243,7 @@ export async function handleGetRecentActivity(
     )
     .map((i) => i.message);
   const repliedByThread = computeRepliedByThread(messageItems);
+  const teamsCtx = await loadTeamsContentContext(store, messageItems);
 
   return {
     items: items.map((item): ProjectedItem =>
@@ -223,7 +251,7 @@ export async function handleGetRecentActivity(
         ? {
             kind: "message",
             at: item.at.toISOString(),
-            message: project(item.message, repliedByThread),
+            message: project(item.message, repliedByThread, teamsCtx),
           }
         : {
             kind: "event",
@@ -276,17 +304,12 @@ function computeRepliedByThread(
   return out;
 }
 
-function snippetFrom(m: Message): string | undefined {
-  const raw = m.body ?? m.bodyHtml;
-  if (raw === undefined) return undefined;
-  return raw.length > SNIPPET_MAX ? raw.slice(0, SNIPPET_MAX) : raw;
-}
-
 function project(
   m: Message,
   repliedByThread: ReadonlyMap<string, boolean>,
+  teamsCtx: TeamsContentContext,
 ): ProjectedMessage {
-  const snippet = snippetFrom(m);
+  const snippet = snippetOf(m);
   const replied =
     m.threadId !== undefined ? repliedByThread.get(m.threadId) : undefined;
   return {
@@ -304,5 +327,6 @@ function project(
     ...(m.mentions !== undefined && { mentions: m.mentions }),
     ...(replied !== undefined && { replied }),
     ...projectIdentity(m),
+    ...projectTeamsContent(m, teamsCtx),
   };
 }

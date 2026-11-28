@@ -6,13 +6,21 @@ import type {
   SearchHit,
   TranscriptSearchHit,
 } from "../../store/types.js";
-import { MAX_TOTAL_BODY_CHARS, projectBody } from "./body-projection.js";
+import { MAX_TOTAL_BODY_CHARS, plainText, projectBody } from "./body-projection.js";
 import {
   IDENTITY_FIELDS_DESCRIPTION,
   projectIdentity,
   type ProjectedIdentity,
 } from "./identity-projection.js";
 import { InvalidParamsError } from "./get-recent-activity.js";
+import {
+  EXCLUDE_SYSTEM_EVENTS_DESCRIPTION,
+  TEAMS_CONTENT_FIELDS_DESCRIPTION,
+  loadTeamsContentContext,
+  projectTeamsContent,
+  type ProjectedTeamsContent,
+  type TeamsContentContext,
+} from "./teams-content-projection.js";
 
 export const DEFAULT_SEARCH_LIMIT = 20;
 export const MAX_SEARCH_LIMIT = 100;
@@ -34,9 +42,12 @@ export interface SearchParams {
   readonly kinds?: readonly SearchKind[];
   readonly by_owner?: boolean;
   readonly recipient_email?: string;
+  readonly exclude_system_events?: boolean;
 }
 
-export interface ProjectedSearchMessage extends ProjectedIdentity {
+export interface ProjectedSearchMessage
+  extends ProjectedIdentity,
+    ProjectedTeamsContent {
   readonly id: string;
   readonly source: Message["source"];
   readonly account: string;
@@ -117,6 +128,8 @@ export const SEARCH_TOOL = {
     'Owner / recipient filters (message-only): `by_owner: true` returns only messages the account owner sent, `by_owner: false` only messages known not to be from the owner (unknown never matches either). `recipient_email` matches any To / Cc / Bcc address exactly (case-insensitive, Outlook only). Example "what did I send to X after T": {by_owner: true, recipient_email: "x@example.com", after: "<iso>"}.',
     "",
     IDENTITY_FIELDS_DESCRIPTION,
+    "",
+    TEAMS_CONTENT_FIELDS_DESCRIPTION,
   ].join("\n"),
   inputSchema: {
     type: "object",
@@ -182,6 +195,10 @@ export const SEARCH_TOOL = {
         type: "boolean",
         description:
           "If true, include hits matching steering rules. Default false (hard-exclude muted items).",
+      },
+      exclude_system_events: {
+        type: "boolean",
+        description: `${EXCLUDE_SYSTEM_EVENTS_DESCRIPTION} Message-only; not a filter on its own (a query or another filter is still required).`,
       },
     },
     additionalProperties: false,
@@ -265,6 +282,13 @@ export async function handleSearch(
   ) {
     throw new InvalidParamsError("include_muted must be a boolean");
   }
+  if (
+    params.exclude_system_events !== undefined &&
+    typeof params.exclude_system_events !== "boolean"
+  ) {
+    throw new InvalidParamsError("exclude_system_events must be a boolean");
+  }
+  const excludeSystemEvents = params.exclude_system_events === true;
   const kinds = normalizeKinds(params.kinds);
   const includeMuted = params.include_muted === true;
   const includeBody = params.include_body === true;
@@ -274,6 +298,7 @@ export async function handleSearch(
     const messages = await searchMessagesProjected(store, storeQuery, limit, {
       includeMuted,
       includeBody,
+      excludeSystemEvents,
       ...(byOwner !== undefined && { byOwner }),
       ...(recipientEmail !== undefined && { recipientEmail }),
       ...(senderEmail !== undefined && { senderEmail }),
@@ -303,6 +328,7 @@ export async function handleSearch(
     const messages = await searchMessagesProjected(store, storeQuery, limit, {
       includeMuted,
       includeBody,
+      excludeSystemEvents,
       ...(byOwner !== undefined && { byOwner }),
       ...(recipientEmail !== undefined && { recipientEmail }),
       ...(senderEmail !== undefined && { senderEmail }),
@@ -359,6 +385,7 @@ function mutedHint(includeMuted: boolean, mutedCount: number): string | undefine
 interface SearchMessagesProjectedOptions {
   readonly includeMuted: boolean;
   readonly includeBody: boolean;
+  readonly excludeSystemEvents: boolean;
   readonly byOwner?: boolean;
   readonly recipientEmail?: string;
   readonly senderEmail?: string;
@@ -379,6 +406,7 @@ async function searchMessagesProjected(
 }> {
   const { hits, mutedCount } = await store.searchMessages(storeQuery, limit, {
     includeMuted: opts.includeMuted,
+    ...(opts.excludeSystemEvents && { excludeSystemEvents: true }),
     ...(opts.byOwner !== undefined && { byOwner: opts.byOwner }),
     ...(opts.recipientEmail !== undefined && {
       recipientEmail: opts.recipientEmail,
@@ -388,14 +416,18 @@ async function searchMessagesProjected(
     ...(opts.after !== undefined && { after: opts.after }),
     ...(opts.before !== undefined && { before: opts.before }),
   });
+  const teamsCtx = await loadTeamsContentContext(
+    store,
+    hits.map((h) => h.message),
+  );
   let remaining = MAX_TOTAL_BODY_CHARS;
   let exhausted = false;
   const projected = hits.map((h) => {
-    const base = projectCore(h);
+    const base = projectCore(h, teamsCtx);
     if (!opts.includeBody) return base;
     const bp = projectBody(h.message, remaining);
     if (bp.body === undefined) {
-      if (h.message.body !== undefined) exhausted = true;
+      if (plainText(h.message) !== undefined) exhausted = true;
       return base;
     }
     remaining -= bp.consumed;
@@ -440,7 +472,10 @@ function validateOptionalIso(
   return parsed;
 }
 
-function projectCore(h: SearchHit): ProjectedSearchHit {
+function projectCore(
+  h: SearchHit,
+  teamsCtx: TeamsContentContext,
+): ProjectedSearchHit {
   const m = h.message;
   return {
     message: {
@@ -456,6 +491,7 @@ function projectCore(h: SearchHit): ProjectedSearchHit {
       ...(m.replyToId !== undefined && { replyToId: m.replyToId }),
       ...(m.mentions !== undefined && { mentions: m.mentions }),
       ...projectIdentity(m),
+      ...projectTeamsContent(m, teamsCtx),
     },
     snippet: h.snippet,
     rank: h.rank,
