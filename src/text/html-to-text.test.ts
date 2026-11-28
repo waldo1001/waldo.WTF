@@ -82,4 +82,33 @@ describe("htmlToText", () => {
     expect(out).toContain("Item B");
     expect(out).toContain("Bob — Example Co");
   });
+
+  it("lets a renderElement hook replace an element (children skipped) and falls back to the default", () => {
+    const seen: string[] = [];
+    const out = htmlToText(
+      '<p>a <img src="x.png"> b <x-tag data-v="7">inner</x-tag> <i>c</i></p>',
+      {
+        renderElement: (tag, attr) => {
+          seen.push(tag);
+          if (tag === "img") return "[image]";
+          if (tag === "x-tag") return `{${attr("data-v") ?? ""}|${attr("missing") ?? "none"}}`;
+          return undefined;
+        },
+      },
+    );
+    expect(out).toBe("a [image] b {7|none} c");
+    expect(seen).toEqual(["p", "img", "x-tag", "i"]);
+  });
+
+  it("does not call renderElement for dropped tags", () => {
+    const seen: string[] = [];
+    htmlToText("<script>x</script><b>y</b>", {
+      renderElement: (tag) => {
+        seen.push(tag);
+        return undefined;
+      },
+    });
+    expect(seen).toEqual(["b"]);
+  });
 });
+

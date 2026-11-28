@@ -9,7 +9,19 @@ const VOID_BREAK_TAGS = new Set(["br", "hr"]);
 
 const DROP_TAGS = new Set(["script", "style", "head", "noscript"]);
 
-function walk(node: Node, out: string[]): void {
+// Optional per-element override: return a string to emit it in place of the
+// element (children are skipped), or undefined for the default rendering.
+// `attr` reads an attribute of the element.
+export type RenderElement = (
+  tag: string,
+  attr: (name: string) => string | undefined,
+) => string | undefined;
+
+export interface HtmlToTextOptions {
+  readonly renderElement?: RenderElement;
+}
+
+function walk(node: Node, out: string[], render: RenderElement | undefined): void {
   if (node.nodeType === 3) {
     out.push(node.rawText);
     return;
@@ -18,13 +30,20 @@ function walk(node: Node, out: string[]): void {
   const el = node as HTMLElement;
   const tag = el.rawTagName?.toLowerCase();
   if (tag && DROP_TAGS.has(tag)) return;
+  if (tag && render) {
+    const custom = render(tag, (name) => el.getAttribute(name));
+    if (custom !== undefined) {
+      out.push(custom);
+      return;
+    }
+  }
   if (tag && VOID_BREAK_TAGS.has(tag)) {
     out.push("\n");
     return;
   }
   const isBlock = tag !== undefined && BLOCK_TAGS.has(tag);
   if (isBlock) out.push("\n");
-  for (const child of el.childNodes) walk(child, out);
+  for (const child of el.childNodes) walk(child, out, render);
   if (isBlock) out.push("\n");
 }
 
@@ -66,7 +85,7 @@ function normalize(raw: string): string {
   return out.join("\n");
 }
 
-export function htmlToText(html: string): string {
+export function htmlToText(html: string, opts: HtmlToTextOptions = {}): string {
   if (html.trim() === "") return "";
   const cleaned = html.replace(/<!DOCTYPE[^>]*>/gi, "").replace(/<!--[\s\S]*?-->/g, "");
   const root = parse(cleaned, {
@@ -74,6 +93,6 @@ export function htmlToText(html: string): string {
     blockTextElements: { script: false, noscript: false, style: false, pre: true },
   });
   const buf: string[] = [];
-  for (const child of root.childNodes) walk(child, buf);
+  for (const child of root.childNodes) walk(child, buf, opts.renderElement);
   return normalize(buf.join(""));
 }
