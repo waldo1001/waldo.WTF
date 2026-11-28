@@ -374,6 +374,16 @@ export function runThreadNavigationContract(
         expect(two.map((r) => r.threadId)).toEqual(["conv-1", "conv-2"]);
       });
 
+      it("omits threadName when the nearest row of a matching thread has none", async () => {
+        const store = await related([
+          mail("s1", { threadId: "conv-S", threadName: "RE: Quarterly planning review", sentAt: new Date(anchorAt.getTime() + 5 * DAY) }),
+          mail("s2", { threadId: "conv-S", sentAt: anchorAt }),
+        ]);
+        const [r] = await store.findRelatedThreads(base);
+        expect(r?.nearestMessageId).toBe("outlook:a@example.test:s2");
+        expect(r !== undefined && "threadName" in r).toBe(false);
+      });
+
       it("counts rows by the owner (sent_by_owner = 1) per thread", async () => {
         const store = await related([
           mail("o1", { threadId: "conv-O", threadName: "RE: Quarterly planning review", sentAt: anchorAt, byOwner: true }),

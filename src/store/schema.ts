@@ -718,6 +718,8 @@ export function applyMigrations(db: Database): void {
     if (current < 22) {
       migrateV22(db);
     }
+    // Idempotent (guarded column, IF NOT EXISTS, recomputed keys), so
+    // mutating this guard is an equivalent mutant.
     if (current < THREAD_NAVIGATION_MIGRATION) {
       migrateThreadNavigation(db);
     }

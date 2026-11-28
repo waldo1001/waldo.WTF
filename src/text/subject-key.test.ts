@@ -71,5 +71,6 @@ describe("subjectKey", () => {
   it("handles multi-digit counters and a tag glued to the subject", () => {
     expect(subjectKey("RE[12]: Quarterly planning review")).toBe("quarterly planning review");
     expect(subjectKey("[EXT]Quarterly planning review")).toBe("quarterly planning review");
+    expect(subjectKey("Quarterly [EXT] planning review")).toBe("quarterly [ext] planning review");
   });
 });

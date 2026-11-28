@@ -284,6 +284,23 @@ describe("handleFindRelated", () => {
     expect(past.anchor.conversationStartMissing).toBe(true);
   });
 
+  it("an Outlook anchor with a conversationIndex but no thread gets conversationStartedAt and no missing flag", async () => {
+    const s = store([
+      mail("nothread", {
+        threadName: "Orphan planning mail",
+        sentAt: day(2),
+        rawJson: JSON.stringify({ conversationIndex: syntheticConversationIndex(day(1), 1, 0x0e) }),
+      }),
+    ]);
+    const r = await handleFindRelated(s, clock, { message_id: `outlook:${ACC}:nothread` });
+    expect(r.anchor).toEqual({
+      id: `outlook:${ACC}:nothread`,
+      source: "outlook",
+      account: ACC,
+      conversationStartedAt: rootIso(day(1)),
+    });
+  });
+
   it("does not decode conversationIndex for non-Outlook anchors", async () => {
     const s = new InMemoryMessageStore({
       seed: {

@@ -894,7 +894,9 @@ export class SqliteMessageStore implements MessageStore {
         hasMoreAfter: exists("(sent_at, id) > (?, ?)", last.sent_at, last.id),
       };
     }
-    // Empty slice: flags are relative to the requested bounds.
+    // Empty slice: flags are relative to the requested bounds. (first and
+    // last come from the same array, and a.after/a.before are undefined for
+    // the other kinds, so mutants of these conditions are equivalent.)
     const lower = a.kind === "after" ? a.after : undefined;
     const upper =
       a.kind === "before" ? a.before : a.kind === "after" ? a.before : undefined;
@@ -913,6 +915,8 @@ export class SqliteMessageStore implements MessageStore {
         "SELECT COUNT(*) AS n, MIN(sent_at) AS oldest, MAX(sent_at) AS newest FROM messages WHERE thread_id = ?",
       )
       .get(threadId) as { n: number; oldest: number | null; newest: number | null };
+    // n = 0 iff MIN/MAX are NULL; the three checks are one fact (equivalent
+    // mutants), kept so the types narrow.
     if (r.n === 0 || r.oldest === null || r.newest === null) return null;
     return {
       messageCount: r.n,

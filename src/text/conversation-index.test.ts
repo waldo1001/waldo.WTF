@@ -41,6 +41,7 @@ describe("decodeConversationIndex", () => {
     expect(decodeConversationIndex(encode(header(root, 1).subarray(0, 17)))).toBeUndefined();
     // junk before valid base64 must not be skipped
     expect(decodeConversationIndex("!!" + encode(header(root, 1)))).toBeUndefined();
+    expect(decodeConversationIndex(encode(header(root, 1)) + "!!")).toBeUndefined();
     const zeroTime = Buffer.alloc(22);
     expect(decodeConversationIndex(encode(zeroTime))).toBeUndefined();
   });
