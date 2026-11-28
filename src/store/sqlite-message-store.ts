@@ -817,11 +817,14 @@ export class SqliteMessageStore implements MessageStore {
     const limit = opts.limit ?? DEFAULT_GET_THREAD_LIMIT;
     const tid = opts.threadId;
     const a = opts.anchor;
+    // Appended to every slice / hasMore query; the aroundMessage anchor row
+    // itself is fetched without it (an explicitly requested row is returned).
+    const sys = opts.excludeSystemEvents === true ? ` AND ${NOT_SYSTEM_EVENT}` : "";
     const older = (where: string, n: number, ...p: (string | number)[]) =>
       (
         this.db
           .prepare(
-            `SELECT * FROM messages WHERE thread_id = ? AND ${where}
+            `SELECT * FROM messages WHERE thread_id = ? AND ${where}${sys}
              ORDER BY sent_at DESC, id DESC LIMIT ?`,
           )
           .all(tid, ...p, n) as MessageRow[]
@@ -829,7 +832,7 @@ export class SqliteMessageStore implements MessageStore {
     const newer = (where: string, n: number, ...p: (string | number)[]) =>
       this.db
         .prepare(
-          `SELECT * FROM messages WHERE thread_id = ? AND ${where}
+          `SELECT * FROM messages WHERE thread_id = ? AND ${where}${sys}
            ORDER BY sent_at ASC, id ASC LIMIT ?`,
         )
         .all(tid, ...p, n) as MessageRow[];
@@ -869,7 +872,11 @@ export class SqliteMessageStore implements MessageStore {
         const s = a.sentAt.getTime();
         rows = [
           ...older("(sent_at, id) < (?, ?)", nBefore, s, a.id),
-          ...newer("sent_at = ? AND id = ?", 1, s, a.id),
+          ...(this.db
+            .prepare(
+              "SELECT * FROM messages WHERE thread_id = ? AND sent_at = ? AND id = ?",
+            )
+            .all(tid, s, a.id) as MessageRow[]),
           ...newer("(sent_at, id) > (?, ?)", limit - 1 - nBefore, s, a.id),
         ];
         break;
@@ -880,7 +887,7 @@ export class SqliteMessageStore implements MessageStore {
       (
         this.db
           .prepare(
-            `SELECT EXISTS(SELECT 1 FROM messages WHERE thread_id = ? AND ${where}) AS e`,
+            `SELECT EXISTS(SELECT 1 FROM messages WHERE thread_id = ? AND ${where}${sys}) AS e`,
           )
           .get(tid, ...p) as { e: number }
       ).e === 1;
@@ -907,6 +914,24 @@ export class SqliteMessageStore implements MessageStore {
       hasMoreAfter:
         upper !== undefined && exists("sent_at >= ?", upper.getTime()),
     };
+  }
+
+  async getSenderNamesForThreads(
+    threadIds: readonly string[],
+  ): Promise<ReadonlyMap<string, string>> {
+    const out = new Map<string, string>();
+    if (threadIds.length === 0) return out;
+    // Oldest first, so a later row overwrites an earlier display name.
+    const rows = this.db
+      .prepare(
+        `SELECT sender_id, sender_name FROM messages
+         WHERE thread_id IN (${threadIds.map(() => "?").join(", ")})
+           AND sender_id IS NOT NULL AND sender_name IS NOT NULL
+         ORDER BY sent_at ASC, id ASC`,
+      )
+      .all(...threadIds) as { sender_id: string; sender_name: string }[];
+    for (const r of rows) out.set(r.sender_id.toLowerCase(), r.sender_name);
+    return out;
   }
 
   async getThreadStats(threadId: string): Promise<ThreadStats | null> {
@@ -1055,6 +1080,9 @@ export class SqliteMessageStore implements MessageStore {
         `m.account IN (${opts.accounts.map(() => "?").join(", ")})`,
       );
       baseParams.push(...opts.accounts);
+    }
+    if (opts.excludeSystemEvents === true) {
+      baseClauses.push(NOT_SYSTEM_EVENT_M);
     }
 
     const predicate = await this.loadPredicate(opts.includeMuted);
@@ -1226,6 +1254,9 @@ export class SqliteMessageStore implements MessageStore {
     }
     scopeClauses.push(...filters.clauses);
     scopeParams.push(...filters.params);
+    if (opts?.excludeSystemEvents === true) {
+      scopeClauses.push(NOT_SYSTEM_EVENT_M);
+    }
 
     let mutedCount = 0;
     if (predicate.sqlFragment !== null) {
@@ -1376,6 +1407,11 @@ function parseMentions(raw: string | null): readonly string[] | undefined {
     return undefined;
   }
 }
+
+// Jarvis C: A's sender_type is 'system' exactly when the Teams payload has
+// an eventDetail. NULL (every non-Teams row) never matches.
+const NOT_SYSTEM_EVENT = "sender_type IS NOT 'system'";
+const NOT_SYSTEM_EVENT_M = "m.sender_type IS NOT 'system'";
 
 function fromRow(r: MessageRow): Message {
   const mentions = parseMentions(r.mentions_json);

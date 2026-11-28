@@ -306,6 +306,7 @@ export class InMemoryMessageStore implements MessageStore {
       if (beforeMs !== undefined && m.sentAt.getTime() >= beforeMs) continue;
       if (byOwner !== undefined && m.byOwner !== byOwner) continue;
       if (recipientNeedle !== undefined && !hasRecipient(m, recipientNeedle)) continue;
+      if (opts?.excludeSystemEvents === true && isSystemEvent(m)) continue;
       if (predicate.matches(m)) {
         mutedCount++;
         continue;
@@ -453,7 +454,11 @@ export class InMemoryMessageStore implements MessageStore {
   async getThreadWindow(opts: GetThreadWindowOptions): Promise<ThreadWindow> {
     this.calls.push({ method: "getThreadWindow", opts });
     const limit = opts.limit ?? DEFAULT_GET_THREAD_LIMIT;
-    const rows = this.threadRows(opts.threadId);
+    const allRows = this.threadRows(opts.threadId);
+    const rows =
+      opts.excludeSystemEvents === true
+        ? allRows.filter((m) => !isSystemEvent(m))
+        : allRows;
     const t = (m: Message): number => m.sentAt.getTime();
     const a = opts.anchor;
     let slice: Message[];
@@ -493,7 +498,7 @@ export class InMemoryMessageStore implements MessageStore {
         const older = rows.filter((m) => compareThreadOrder(m, key) < 0);
         slice = [
           ...older.slice(Math.max(0, older.length - nBefore)),
-          ...rows.filter((m) => compareThreadOrder(m, key) === 0),
+          ...allRows.filter((m) => compareThreadOrder(m, key) === 0),
           ...rows
             .filter((m) => compareThreadOrder(m, key) > 0)
             .slice(0, limit - 1 - nBefore),
@@ -521,6 +526,24 @@ export class InMemoryMessageStore implements MessageStore {
       hasMoreAfter:
         upper !== undefined && rows.some((m) => t(m) >= upper.getTime()),
     };
+  }
+
+  async getSenderNamesForThreads(
+    threadIds: readonly string[],
+  ): Promise<ReadonlyMap<string, string>> {
+    const wanted = new Set(threadIds);
+    const rows = [...this.messages.values()]
+      .filter(
+        (m) =>
+          m.threadId !== undefined &&
+          wanted.has(m.threadId) &&
+          m.senderId !== undefined &&
+          m.senderName !== undefined,
+      )
+      .sort((a, b) => compareThreadOrder(a, b));
+    const out = new Map<string, string>();
+    for (const m of rows) out.set(m.senderId!.toLowerCase(), m.senderName!);
+    return out;
   }
 
   async getThreadStats(threadId: string): Promise<ThreadStats | null> {
@@ -652,6 +675,7 @@ export class InMemoryMessageStore implements MessageStore {
       if (m.sentAt.getTime() < sinceMs) continue;
       if (sources !== null && !sources.has(m.source)) continue;
       if (accounts !== null && !accounts.has(m.account)) continue;
+      if (opts.excludeSystemEvents === true && isSystemEvent(m)) continue;
       if (predicate.matches(m)) {
         mutedCount++;
         continue;
@@ -858,3 +882,7 @@ function compareThreadOrder(
   return a.sentAt.getTime() - b.sentAt.getTime() || compareIds(a.id, b.id);
 }
 
+// Jarvis C: mirrors the SQLite store's `sender_type IS NOT 'system'`.
+function isSystemEvent(m: Message): boolean {
+  return m.senderType === "system";
+}

@@ -61,6 +61,8 @@ export interface GetRecentItemsOptions {
   readonly sources?: readonly MessageSource[];
   readonly accounts?: readonly string[];
   readonly includeMuted?: boolean;
+  // Jarvis C: drop Teams system events (sender_type 'system') before LIMIT.
+  readonly excludeSystemEvents?: boolean;
 }
 
 export interface GetRecentItemsResult {
@@ -105,6 +107,7 @@ export async function composeRecentItems(
       ...(opts.includeMuted !== undefined && {
         includeMuted: opts.includeMuted,
       }),
+      ...(opts.excludeSystemEvents === true && { excludeSystemEvents: true }),
     });
     messages = r.messages;
     mutedCount = r.mutedCount;
@@ -165,6 +168,8 @@ export interface GetRecentMessagesOptions {
   readonly accounts?: readonly string[];
   readonly limit: number;
   readonly includeMuted?: boolean;
+  // Jarvis C: drop Teams system events (sender_type 'system') before LIMIT.
+  readonly excludeSystemEvents?: boolean;
 }
 
 export interface GetRecentMessagesResult {
@@ -182,6 +187,10 @@ export interface SearchMessagesOptions {
   readonly byOwner?: boolean;
   // Case-insensitive exact match on any To / Cc / Bcc address.
   readonly recipientEmail?: string;
+  // Not a filter on its own: a call without query or another filter still
+  // returns no hits.
+  // Jarvis C: drop Teams system events (sender_type 'system') before LIMIT.
+  readonly excludeSystemEvents?: boolean;
 }
 
 export interface MarkTeamsOwnerOptions {
@@ -231,6 +240,9 @@ export interface GetThreadWindowOptions {
   readonly threadId: string;
   readonly limit?: number;
   readonly anchor: ThreadWindowAnchor;
+  // Skips system events in the slice and in hasMoreBefore / hasMoreAfter.
+  // An aroundMessage anchor is returned even when it is a system event.
+  readonly excludeSystemEvents?: boolean;
 }
 
 export interface ThreadWindow {
@@ -319,6 +331,11 @@ export interface MessageStore {
   getThread(opts: GetThreadOptions): Promise<readonly Message[]>;
   getMessage(id: string): Promise<Message | null>;
   getThreadWindow(opts: GetThreadWindowOptions): Promise<ThreadWindow>;
+  // Jarvis C: lower-cased sender_id -> latest sender_name for the given
+  // threads (rows with both set). Used to name Teams reactors.
+  getSenderNamesForThreads(
+    threadIds: readonly string[],
+  ): Promise<ReadonlyMap<string, string>>;
   getThreadStats(threadId: string): Promise<ThreadStats | null>;
   findRelatedThreads(
     opts: FindRelatedThreadsOptions,

@@ -2353,4 +2353,153 @@ export function runMessageStoreContract(
       ).toBe(0);
     });
   });
+
+  describe(`MessageStore contract (${label}) / Teams system events + reactor names (Jarvis C)`, () => {
+    const at = (hhmm: string) => new Date(`2026-04-13T${hhmm}:00Z`);
+    const user = (id: string, hhmm: string, extra: Partial<Message> = {}) =>
+      msg({ id, source: "teams", threadId: "chat-c", sentAt: at(hhmm), senderType: "user", ...extra });
+    const sys = (id: string, hhmm: string) =>
+      msg({ id, source: "teams", threadId: "chat-c", sentAt: at(hhmm), senderType: "system" });
+    const seed = async (store: MessageStore) =>
+      store.upsertMessages([
+        user("u1", "10:00"),
+        sys("s1", "10:01"),
+        user("u2", "10:02"),
+        sys("s2", "10:03"),
+      ]);
+    const ids = (w: { messages: readonly Message[] }) => w.messages.map((m) => m.id);
+
+    it("getThreadWindow latest: excludeSystemEvents skips system rows before LIMIT and fixes hasMore flags", async () => {
+      const { store } = await factory();
+      await seed(store);
+      const plain = await store.getThreadWindow({ threadId: "chat-c", limit: 2, anchor: { kind: "latest" } });
+      expect(ids(plain)).toEqual(["u2", "s2"]);
+      expect(plain.hasMoreBefore).toBe(true);
+      const w = await store.getThreadWindow({
+        threadId: "chat-c", limit: 2, anchor: { kind: "latest" }, excludeSystemEvents: true,
+      });
+      expect(ids(w)).toEqual(["u1", "u2"]);
+      expect(w.hasMoreBefore).toBe(false);
+      expect(w.hasMoreAfter).toBe(false);
+    });
+
+    it("getThreadWindow first / before / after / after+before honour excludeSystemEvents", async () => {
+      const { store } = await factory();
+      await seed(store);
+      const ex = { excludeSystemEvents: true } as const;
+      const first = await store.getThreadWindow({ threadId: "chat-c", limit: 1, anchor: { kind: "first" }, ...ex });
+      expect(ids(first)).toEqual(["u1"]);
+      expect(first.hasMoreAfter).toBe(true);
+      const before = await store.getThreadWindow({
+        threadId: "chat-c", limit: 5, anchor: { kind: "before", before: at("10:03") }, ...ex,
+      });
+      expect(ids(before)).toEqual(["u1", "u2"]);
+      expect(before.hasMoreAfter).toBe(false);
+      const after = await store.getThreadWindow({
+        threadId: "chat-c", limit: 5, anchor: { kind: "after", after: at("10:01") }, ...ex,
+      });
+      expect(ids(after)).toEqual(["u2"]);
+      expect(after.hasMoreBefore).toBe(true);
+      expect(after.hasMoreAfter).toBe(false);
+      const range = await store.getThreadWindow({
+        threadId: "chat-c", limit: 5, anchor: { kind: "after", after: at("10:00"), before: at("10:02") }, ...ex,
+      });
+      expect(ids(range)).toEqual(["u1"]);
+      expect(range.hasMoreAfter).toBe(true);
+    });
+
+    it("getThreadWindow aroundTime skips system rows on both sides", async () => {
+      const { store } = await factory();
+      await seed(store);
+      const w = await store.getThreadWindow({
+        threadId: "chat-c", limit: 2, anchor: { kind: "aroundTime", at: new Date("2026-04-13T10:01:30Z") },
+        excludeSystemEvents: true,
+      });
+      expect(ids(w)).toEqual(["u1", "u2"]);
+      expect(w.hasMoreBefore).toBe(false);
+      expect(w.hasMoreAfter).toBe(false);
+    });
+
+    it("getThreadWindow aroundMessage keeps a system-event anchor but skips other system rows", async () => {
+      const { store } = await factory();
+      await seed(store);
+      const w = await store.getThreadWindow({
+        threadId: "chat-c", limit: 3, anchor: { kind: "aroundMessage", id: "s1", sentAt: at("10:01") },
+        excludeSystemEvents: true,
+      });
+      expect(ids(w)).toEqual(["u1", "s1", "u2"]);
+      expect(w.hasMoreBefore).toBe(false);
+      expect(w.hasMoreAfter).toBe(false);
+      const plain = await store.getThreadWindow({
+        threadId: "chat-c", limit: 3, anchor: { kind: "aroundMessage", id: "u2", sentAt: at("10:02") },
+      });
+      expect(ids(plain)).toEqual(["s1", "u2", "s2"]);
+    });
+
+    it("getThreadWindow empty slice: flags ignore system rows beyond the bounds when excluding", async () => {
+      const { store } = await factory();
+      await store.upsertMessages([user("u1", "10:00"), sys("s9", "13:00")]);
+      const anchor = { kind: "after", after: at("11:00"), before: at("12:00") } as const;
+      const plain = await store.getThreadWindow({ threadId: "chat-c", limit: 5, anchor });
+      expect(plain.messages).toEqual([]);
+      expect(plain.hasMoreAfter).toBe(true);
+      const w = await store.getThreadWindow({ threadId: "chat-c", limit: 5, anchor, excludeSystemEvents: true });
+      expect(w.messages).toEqual([]);
+      expect(w.hasMoreBefore).toBe(true);
+      expect(w.hasMoreAfter).toBe(false);
+    });
+
+    it("getRecentMessages excludeSystemEvents filters before LIMIT and never drops non-Teams rows", async () => {
+      const { store } = await factory();
+      await seed(store);
+      await store.upsertMessages([msg({ id: "mail", sentAt: at("09:00") })]);
+      const since = at("08:00");
+      const plain = await store.getRecentMessages({ since, limit: 1 });
+      expect(plain.messages.map((m) => m.id)).toEqual(["s2"]);
+      const w = await store.getRecentMessages({ since, limit: 1, excludeSystemEvents: true });
+      expect(w.messages.map((m) => m.id)).toEqual(["u2"]);
+      const all = await store.getRecentMessages({ since, limit: 10, excludeSystemEvents: true });
+      expect(all.messages.map((m) => m.id)).toEqual(["u2", "u1", "mail"]);
+    });
+
+    it("getRecentItems passes excludeSystemEvents to the message side", async () => {
+      const { store } = await factory();
+      await seed(store);
+      const r = await store.getRecentItems({
+        from: at("08:00"), to: at("23:00"), kinds: ["message"], excludeSystemEvents: true,
+      });
+      expect(r.items.map((i) => (i.kind === "message" ? i.message.id : "event"))).toEqual(["u1", "u2"]);
+    });
+
+    it("searchMessages excludeSystemEvents filters system-event hits but is not a filter on its own", async () => {
+      const { store } = await factory();
+      await store.upsertMessages([
+        user("u1", "10:00", { body: "alpha" }),
+        msg({ id: "s1", source: "teams", threadId: "chat-c", sentAt: at("10:01"), senderType: "system", body: "alpha" }),
+      ]);
+      const plain = await store.searchMessages("alpha", 10);
+      expect(plain.hits.map((h) => h.message.id).sort()).toEqual(["s1", "u1"]);
+      const w = await store.searchMessages("alpha", 10, { excludeSystemEvents: true });
+      expect(w.hits.map((h) => h.message.id)).toEqual(["u1"]);
+      const none = await store.searchMessages("", 10, { excludeSystemEvents: true });
+      expect(none.hits).toEqual([]);
+    });
+
+    it("getSenderNamesForThreads maps sender ids (lower-cased) to the latest sender name, only for the given threads", async () => {
+      const { store } = await factory();
+      await store.upsertMessages([
+        user("a1", "10:00", { senderId: "ID-A", senderName: "Old Name" }),
+        user("a2", "10:05", { senderId: "id-a", senderName: "Alice Example" }),
+        user("b1", "10:01", { senderId: "id-b", senderName: "Bob Example" }),
+        user("nn", "10:02", { senderId: "id-n" }),
+        msg({ id: "x1", source: "teams", threadId: "chat-other", senderId: "id-x", senderName: "Xavier Example", senderType: "user" }),
+      ]);
+      const names = await store.getSenderNamesForThreads(["chat-c"]);
+      expect([...names.entries()].sort()).toEqual([
+        ["id-a", "Alice Example"],
+        ["id-b", "Bob Example"],
+      ]);
+      expect((await store.getSenderNamesForThreads([])).size).toBe(0);
+    });
+  });
 }
