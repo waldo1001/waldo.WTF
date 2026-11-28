@@ -5,6 +5,7 @@ import type { MessageStore } from "../store/message-store.js";
 import type { Message } from "../store/types.js";
 import type { GraphClient, GraphMessage } from "../sources/graph.js";
 import { htmlToText } from "../text/html-to-text.js";
+import { outlookRecipientsFrom } from "./owner-identity.js";
 
 export const DEFAULT_SENT_DELTA_ENDPOINT =
   "/me/mailFolders/sentitems/messages/delta";
@@ -34,6 +35,7 @@ const toSentMessage = (
   importedAt: Date,
 ): Message => {
   const body = g.body;
+  const recipients = outlookRecipientsFrom(g);
   const base: Message = {
     id: `outlook:${accountUsername}:${g.id}`,
     source: "outlook",
@@ -43,6 +45,9 @@ const toSentMessage = (
     importedAt,
     rawJson: JSON.stringify(g),
     fromMe: true,
+    // The Sent Items folder is the source of truth for "sent by the owner".
+    byOwner: true,
+    ...(recipients !== undefined && { recipients }),
     ...(g.conversationId !== undefined ? { threadId: g.conversationId } : {}),
     ...(g.subject !== null && g.subject !== undefined
       ? { threadName: g.subject }

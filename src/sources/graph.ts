@@ -1,3 +1,7 @@
+export interface GraphRecipient {
+  emailAddress?: { name?: string; address?: string };
+}
+
 export interface GraphMessage {
   id: string;
   receivedDateTime: string;
@@ -5,6 +9,10 @@ export interface GraphMessage {
   conversationId?: string;
   from?: { emailAddress: { name: string; address: string } };
   body?: { contentType: "text" | "html"; content: string };
+  // Full payloads carry these; minimal state-change deltas do not.
+  toRecipients?: GraphRecipient[];
+  ccRecipients?: GraphRecipient[];
+  bccRecipients?: GraphRecipient[];
   "@removed"?: { reason: string };
 }
 

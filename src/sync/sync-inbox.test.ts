@@ -665,3 +665,59 @@ describe("syncInbox", () => {
     expect(Number.isNaN(upserted[0]?.sentAt.getTime())).toBe(false);
   });
 });
+
+describe("syncInbox recipients + owner flag (Jarvis A)", () => {
+  const runOne = async (g: GraphMessage) => {
+    const store = new InMemoryMessageStore();
+    const graph = new FakeGraphClient({
+      steps: [{ kind: "ok", response: okResponse({ value: [g], "@odata.deltaLink": "d" }) }],
+    });
+    await syncInbox({
+      account,
+      auth: authWithToken(),
+      graph,
+      store,
+      clock: new FakeClock(new Date("2026-04-13T12:00:00Z")),
+    });
+    const [m] = (
+      await store.getRecentMessages({ since: new Date(0), limit: 5, includeMuted: true })
+    ).messages;
+    return m;
+  };
+
+  it("sync-inbox maps to/cc/bcc recipients", async () => {
+    const m = await runOne(
+      makeGraphMessage({
+        from: { emailAddress: { name: "Bob Example", address: "bob@example.invalid" } },
+        toRecipients: [{ emailAddress: { name: "Alice", address: "alice@example.invalid" } }],
+        ccRecipients: [{ emailAddress: { name: "", address: "carol@example.invalid" } }],
+        bccRecipients: [],
+      }),
+    );
+    expect(m?.recipients).toEqual({
+      to: [{ name: "Alice", email: "alice@example.invalid" }],
+      cc: [{ email: "carol@example.invalid" }],
+      bcc: [],
+    });
+  });
+
+  it("sync-inbox byOwner is false for another sender and true when the sender is the account username", async () => {
+    const other = await runOne(
+      makeGraphMessage({ from: { emailAddress: { name: "Bob", address: "bob@example.invalid" } } }),
+    );
+    expect(other?.byOwner).toBe(false);
+    expect(other?.fromMe).toBeUndefined();
+    const self = await runOne(
+      makeGraphMessage({ from: { emailAddress: { name: "Alice", address: "ALICE@example.invalid" } } }),
+    );
+    expect(self).toMatchObject({ byOwner: true, fromMe: true });
+  });
+
+  it("sync-inbox leaves recipients and byOwner absent for a minimal state-change payload", async () => {
+    const minimal = { id: "msg-min", receivedDateTime: undefined, subject: null } as unknown as GraphMessage;
+    const m = await runOne(minimal);
+    expect(m).toBeDefined();
+    expect(m?.recipients).toBeUndefined();
+    expect(m?.byOwner).toBeUndefined();
+  });
+});

@@ -5,6 +5,7 @@ import type { MessageStore } from "../store/message-store.js";
 import type { Message } from "../store/types.js";
 import type { GraphClient, GraphMessage } from "../sources/graph.js";
 import { htmlToText } from "../text/html-to-text.js";
+import { outlookByOwner, outlookRecipientsFrom } from "./owner-identity.js";
 
 export const DEFAULT_INBOX_DELTA_ENDPOINT =
   "/me/mailFolders/inbox/messages/delta";
@@ -32,6 +33,7 @@ const toMessage = (
   importedAt: Date,
 ): Message => {
   const body = g.body;
+  const recipients = outlookRecipientsFrom(g);
   const msg: Message = {
     id: `outlook:${accountUsername}:${g.id}`,
     source: "outlook",
@@ -40,16 +42,20 @@ const toMessage = (
     sentAt: g.receivedDateTime ? new Date(g.receivedDateTime) : importedAt,
     importedAt,
     rawJson: JSON.stringify(g),
+    ...(recipients !== undefined && { recipients }),
     ...(g.conversationId !== undefined ? { threadId: g.conversationId } : {}),
     ...(g.subject !== null && g.subject !== undefined
       ? { threadName: g.subject }
       : {}),
   };
   if (g.from) {
+    const byOwner = outlookByOwner(g.from.emailAddress.address, accountUsername);
     return {
       ...msg,
       senderName: g.from.emailAddress.name,
       senderEmail: g.from.emailAddress.address,
+      ...(byOwner !== undefined && { byOwner }),
+      ...(byOwner === true && { fromMe: true }),
       ...(body?.contentType === "text" ? { body: body.content } : {}),
       ...(body?.contentType === "html"
         ? { bodyHtml: body.content, body: htmlToText(body.content) }

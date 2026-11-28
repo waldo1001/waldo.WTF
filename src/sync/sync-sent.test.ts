@@ -354,3 +354,42 @@ describe("syncSent", () => {
     expect(thread[0]?.body).toBe("draft body");
   });
 });
+
+describe("syncSent recipients + owner flag (Jarvis A)", () => {
+  it("sync-sent maps recipients incl. bcc and byOwner true", async () => {
+    const store = new InMemoryMessageStore();
+    const graph = new FakeGraphClient({
+      steps: [
+        {
+          kind: "ok",
+          response: okResponse({
+            value: [
+              sentMsg({
+                id: "s-rec",
+                toRecipients: [{ emailAddress: { name: "Bob Example", address: "bob@example.invalid" } }],
+                bccRecipients: [{ emailAddress: { name: "Erin Example", address: "erin@example.invalid" } }],
+              }),
+            ],
+            "@odata.deltaLink": "d",
+          }),
+        },
+      ],
+    });
+    await syncSent({
+      account,
+      auth: authWithToken(),
+      graph,
+      store,
+      clock: new FakeClock(new Date("2026-04-13T12:00:00Z")),
+    });
+    const [m] = (
+      await store.getRecentMessages({ since: new Date(0), limit: 5, includeMuted: true })
+    ).messages;
+    expect(m).toMatchObject({ byOwner: true, fromMe: true });
+    expect(m?.recipients).toEqual({
+      to: [{ name: "Bob Example", email: "bob@example.invalid" }],
+      cc: [],
+      bcc: [{ name: "Erin Example", email: "erin@example.invalid" }],
+    });
+  });
+});
