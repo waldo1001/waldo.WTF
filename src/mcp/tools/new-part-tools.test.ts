@@ -296,3 +296,26 @@ describe("tool schemas and descriptions document include_new_part", () => {
     }
   });
 });
+
+describe.each([
+  ["get_thread", threadMsgs, (s: InMemoryMessageStore, x: AnyMsg) => handleGetThread(s, clock, { thread_id: "conv-1", ...x })],
+  ["search", searchMsgs, (s: InMemoryMessageStore, x: AnyMsg) => handleSearch(s, clock, { query: "budget", ...x })],
+] as const)("%s budget flags and truncation", (_name, read, call) => {
+  const noText = mail("empty", { body: undefined, bodyHtml: undefined, threadName: "RE: Budget review" });
+
+  it("a message without any text does not set bodyBudgetExhausted (include_body or include_new_part)", async () => {
+    const store = storeWith([noText, mail("m1")]);
+    for (const extra of [{ include_body: true }, { include_new_part: true }, { include_body: true, include_new_part: true }]) {
+      const r = (await call(store, extra)) as unknown as AnyMsg;
+      expect(r).not.toHaveProperty("bodyBudgetExhausted");
+    }
+  });
+
+  it("a long body carries bodyTruncated, a short one does not", async () => {
+    const long = mail("long", { body: "budget " + "w".repeat(60_000), bodyHtml: undefined });
+    const msgs = await read(storeWith([long, mail("m1")]), { include_body: true });
+    const byId = Object.fromEntries(msgs.map((m) => [m.id, m]));
+    expect(byId[long.id]).toHaveProperty("bodyTruncated", true);
+    expect(byId[mail("m1").id]).not.toHaveProperty("bodyTruncated");
+  });
+});

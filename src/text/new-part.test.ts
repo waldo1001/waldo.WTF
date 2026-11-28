@@ -239,3 +239,121 @@ describe("extractNewPart: performance", () => {
     expect(r?.status).toBe("no_quote_found");
   });
 });
+
+// Mutation-driven edge cases (Stryker): each pins one boundary of a rule.
+describe("extractNewPart: marker regex boundaries", () => {
+  const cut = (marker: string) => fromHtml(wrap(`${NEW}${marker}${QUOTED}</div>`))?.status;
+
+  it.each([
+    ["spaces around = in an id attribute", '<div id = "divRplyFwdMsg">'],
+    ["spaces around = in a class attribute", '<div class = "gmail_quote">'],
+    ["unquoted gmail_quote class", "<div class=gmail_quote>"],
+    ["gmail_quote after another class", '<div class="extra gmail_quote">'],
+    ["unquoted type=cite after another attribute", '<blockquote class="x" type=cite>'],
+    ["spaces around = in type", '<blockquote type = "cite">'],
+    ["style after another attribute with spaces", '<div class="x" style = "border-top: solid  #E1E1E1 1pt">'],
+    ["border-top with a space before the colon", '<div style="border-top : solid #E1E1E1">'],
+    ["hr followed by a French De : header", "<hr><p><b>De :</b> Sender Two</p>"],
+  ])("cuts at %s", (_n, marker) => {
+    expect(cut(marker)).toBe("stripped");
+  });
+
+  it.each([
+    ["spaces around = in a signature id", '<div id = "Signature">Sender One</div>'],
+    ["spaces around = in a gmail_signature class", '<div class = "gmail_signature">Sender One</div>'],
+    ["unquoted gmail_signature class", "<div class=gmail_signature>Sender One</div>"],
+    ["an unquoted Signature id", "<div id=Signature>Sender One</div>"],
+    ["gmail_signature after another class", '<div class="extra gmail_signature">Sender One</div>'],
+  ])("strips a signature with %s", (_n, sig) => {
+    expect(fromHtml(wrap(`${NEW}${sig}`))).toEqual({
+      text: "Lorem ipsum new answer.",
+      status: "no_quote_found",
+      signatureStripped: true,
+    });
+  });
+
+  it("a marker at offset 0 of the html counts (undetermined, not no_quote_found)", () => {
+    const html = `<div id="divRplyFwdMsg">${QUOTED}</div>`;
+    expect(fromHtml(html)?.status).toBe("undetermined");
+  });
+
+  it("the earliest marker wins even when it is a later pattern in the table", () => {
+    const html = wrap(`${NEW}<hr><p><b>From:</b> Sender Two</p><div>Middle.</div><div id="divRplyFwdMsg">${QUOTED}</div>`);
+    expect(fromHtml(html)?.text).toBe("Lorem ipsum new answer.");
+  });
+
+  it("an empty signature block directly before the quote is not reported as stripped", () => {
+    const html = wrap(`${NEW}<div id="Signature"></div><div id="divRplyFwdMsg">${QUOTED}</div>`);
+    expect(fromHtml(html)).toEqual({ text: "Lorem ipsum new answer.", status: "stripped", signatureStripped: false });
+  });
+
+  it("a signature in the quoted part of a mail whose own part has none is ignored", () => {
+    const html = wrap(`${NEW}<div id="divRplyFwdMsg">${QUOTED}<div id="Signature">Sender Two</div></div>`);
+    expect(fromHtml(html)).toEqual({ text: "Lorem ipsum new answer.", status: "stripped", signatureStripped: false });
+  });
+
+  it("no marker + undetermined text stays undetermined even when typed html precedes a signature", () => {
+    const r = extractNewPart({
+      bodyHtml: wrap(`<div>Typed above.</div><div id="Signature">Sender One</div>`),
+      fullText: "From: Sender Two\nSent: Monday\nDolor sit.",
+    });
+    expect(r).toEqual({ text: "From: Sender Two\nSent: Monday\nDolor sit.", status: "undetermined", signatureStripped: false });
+  });
+});
+
+describe("extractNewPart: text rule boundaries", () => {
+  const status = (t: string) => extractNewPart({ fullText: t })?.status;
+  const newText = (t: string) => extractNewPart({ fullText: t })?.text;
+
+  it("whitespace-only text is undetermined", () => {
+    expect(status("  \n \t")).toBe("undetermined");
+  });
+
+  it.each([
+    ["a Date line not preceded by a From line", "Lorem.\nDate: next Monday works for me.\nMore."],
+    ["a From line followed by a non-header and then a Sent line", "Lorem.\nFrom: Sender Two\nhello\nSent: Monday"],
+    ["a From line, a blank line and then no date line", "Lorem.\nFrom: Sender Two\n\nnot a date line"],
+    ["a From line as the last line", "Lorem.\nFrom: Sender Two"],
+    ["From: with nothing after it", "Lorem.\nFrom: \nSent: Monday"],
+    ["From: inside a sentence", "Lorem.\nNote From: Sender Two\nSent: Monday"],
+    ["Sent: inside a sentence", "Lorem.\nFrom: Sender Two\nwe Sent: nothing"],
+    ["wrote: inside a longer line", "Lorem.\nOn Monday Sender Two wrote: the figures are fine."],
+    ["an On ... wrote: line not at the start", "Lorem.\nQuote: On Monday Sender Two wrote:"],
+    ["schreef inside a longer line", "Lorem.\nOp maandag schreef Sender Two: de cijfers zijn goed."],
+    ["an Op ... schreef line not at the start", "Lorem.\nZie: Op maandag 1 jan schreef Sender Two:"],
+    ["a écrit inside a longer line", "Lorem.\nLe lundi 1 janvier Sender Two a écrit : les chiffres sont bons."],
+    ["a Le ... a écrit line not at the start", "Lorem.\nVoir: Le lundi 1 janvier, Sender Two a écrit :"],
+    ["Original Message inside a sentence", "Lorem.\nsee -----Original Message----- below"],
+    ["Original Message with trailing text", "Lorem.\n-----Original Message----- and more"],
+  ])("does not cut at %s", (_n, t) => {
+    expect(status(t)).toBe("no_quote_found");
+  });
+
+  it.each([
+    ["an indented From/Sent block", "Lorem.\n  From: Sender Two\n  Sent: Monday\nquoted"],
+    ["From: without a space before the value", "Lorem.\nFrom:Sender Two\nSent: Monday\nquoted"],
+    ["a whitespace-only line between From and Sent", "Lorem.\nFrom: Sender Two\n   \nSent: Monday\nquoted"],
+    ["On ... wrote: with trailing spaces", "Lorem.\nOn Monday 1 Jan, Sender Two wrote:   \nquoted"],
+    ["Op ... schreef ...: with trailing spaces", "Lorem.\nOp maandag 1 jan schreef Sender Two:  \nquoted"],
+    ["Le ... a écrit: without a space before the colon", "Lorem.\nLe lundi 1 janvier, Sender Two a écrit:\nquoted"],
+    ["Le ... a écrit : with trailing spaces", "Lorem.\nLe lundi 1 janvier, Sender Two a écrit :  \nquoted"],
+    ["an indented, spaced ----- Original Message ----- line", "Lorem.\n  ----- Original Message -----  \nquoted"],
+  ])("cuts at %s", (_n, t) => {
+    expect(newText(t)).toBe("Lorem.");
+  });
+
+  it.each([
+    ["-- without the trailing space", "Line one.\nLine two.\n\n--\nSender One", "Line one.\nLine two."],
+    ["-- with a trailing space", "Line one.\n-- \nSender One", "Line one."],
+  ])("strips the signature delimiter %s, keeping multi-line text above it", (_n, t, expected) => {
+    expect(extractNewPart({ fullText: t })).toEqual({ text: expected, status: "no_quote_found", signatureStripped: true });
+  });
+
+  it.each([
+    ["x-- (not at line start)", "Lorem.\nx--\nmore"],
+    ["-- followed by text", "Lorem.\n-- some text\nmore"],
+    ["a delimiter with only blank lines above it", "\n \n-- \nSender One"],
+  ])("does not treat %s as a signature delimiter", (_n, t) => {
+    expect(extractNewPart({ fullText: t })?.signatureStripped).toBe(false);
+  });
+});

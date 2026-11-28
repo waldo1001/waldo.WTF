@@ -180,3 +180,43 @@ describe("NEW_PART_FIELDS_DESCRIPTION (Jarvis E)", () => {
     }
   });
 });
+
+describe("shared budget rule boundaries (Jarvis E fitText)", () => {
+  const outlook = (body: string): Message =>
+    mk({ id: "outlook:a@example.test:1", source: "outlook", body });
+
+  it("an empty body is omitted at budget 0 and projected at budget 1", () => {
+    expect(projectBody(mk({ body: "" }), 0)).toEqual({ consumed: 0 });
+    expect(projectBody(mk({ body: "" }), 1)).toEqual({ body: "", consumed: 0 });
+  });
+
+  it("a newPart of exactly MAX_BODY_CHARS is not truncated", () => {
+    const r = projectNewPart(outlook("q".repeat(MAX_BODY_CHARS)), 400_000);
+    expect(r.fields.newPart).toHaveLength(MAX_BODY_CHARS);
+    expect(r.fields).not.toHaveProperty("newPartTruncated");
+  });
+
+  it("a long newPart fits when the budget is exactly MAX_BODY_CHARS", () => {
+    const r = projectNewPart(outlook("q".repeat(MAX_BODY_CHARS + 1)), MAX_BODY_CHARS);
+    expect(r).toMatchObject({ consumed: MAX_BODY_CHARS, skipped: false });
+  });
+
+  it("the description ends with the body-unchanged line on its own line", () => {
+    expect(NEW_PART_FIELDS_DESCRIPTION.split("\n").at(-1)).toBe(
+      "`body` is unchanged: it is always the full plain-text body, quotes included.",
+    );
+  });
+});
+
+describe("snippetOf boundary", () => {
+  it("keeps a 280-char text whole and cuts a 281-char text to 280", () => {
+    expect(snippetOf(mk({ body: "s".repeat(280) }))).toHaveLength(280);
+    expect(snippetOf(mk({ body: "s".repeat(281) }))).toHaveLength(280);
+  });
+});
+
+describe("truncation sentinel", () => {
+  it("is the documented marker appended to head-truncated text", () => {
+    expect(TRUNCATION_SENTINEL).toBe("\n\n\u2026 [truncated]");
+  });
+});

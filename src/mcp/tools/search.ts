@@ -493,7 +493,7 @@ async function searchMessagesProjected(
       remaining -= np.consumed;
       message = { ...message, ...np.fields };
     }
-    return message === base.message ? base : { ...base, message };
+    return { ...base, message };
   });
   return { hits: projected, mutedCount, exhausted };
 }

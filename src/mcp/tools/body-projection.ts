@@ -88,10 +88,7 @@ const NO_NEW_PART: NewPartProjection = { fields: {}, consumed: 0, skipped: false
 export function projectNewPart(m: Message, budget: number): NewPartProjection {
   if (m.source !== "outlook") return NO_NEW_PART;
   const fullText = plainText(m);
-  const result = extractNewPart({
-    ...(m.bodyHtml !== undefined && { bodyHtml: m.bodyHtml }),
-    ...(fullText !== undefined && { fullText }),
-  });
+  const result = extractNewPart({ bodyHtml: m.bodyHtml, fullText });
   if (result === undefined) return NO_NEW_PART;
   const fitted = fitText(result.text, budget);
   if (fitted === undefined) return { fields: {}, consumed: 0, skipped: true };

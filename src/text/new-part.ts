@@ -14,8 +14,8 @@ export interface NewPartResult {
 }
 
 export interface NewPartInput {
-  readonly bodyHtml?: string;
-  readonly fullText?: string;
+  readonly bodyHtml?: string | undefined;
+  readonly fullText?: string | undefined;
 }
 
 // Each pattern matches from the `<` of the tag that starts the quoted chain.
@@ -59,31 +59,34 @@ function earliest(patterns: readonly RegExp[], html: string): number | undefined
   return best;
 }
 
+// A header block is a From-type line followed by a date-type line,
+// optionally with one blank line between them.
 function isQuoteStart(lines: readonly string[], i: number): boolean {
-  const line = lines[i]!;
+  const line = lines[i] ?? "";
   if (ORIGINAL_MESSAGE.test(line)) return true;
   if (ATTRIBUTION.some((p) => p.test(line))) return true;
   if (!HEADER_FIRST.test(line)) return false;
-  const next = lines[i + 1];
-  if (next !== undefined && HEADER_SECOND.test(next)) return true;
-  const afterBlank = lines[i + 2];
-  return next?.trim() === "" && afterBlank !== undefined && HEADER_SECOND.test(afterBlank);
+  const next = lines[i + 1] ?? "";
+  if (HEADER_SECOND.test(next)) return true;
+  return next.trim() === "" && HEADER_SECOND.test(lines[i + 2] ?? "");
 }
+
+const textBefore = (lines: readonly string[], i: number): string =>
+  lines.slice(0, i).join("\n").trim();
 
 // Text before the first quote-start line. `undefined` = no quote line found.
 function cutAtTextQuote(text: string): string | undefined {
   const lines = text.split("\n");
-  for (let i = 0; i < lines.length; i++) {
-    if (isQuoteStart(lines, i)) return lines.slice(0, i).join("\n").trim();
-  }
-  return undefined;
+  const i = lines.findIndex((_, k) => isQuoteStart(lines, k));
+  return i < 0 ? undefined : textBefore(lines, i);
 }
 
+// Text above an RFC 3676 "-- " line; `undefined` when nothing is above it.
 function cutAtSignatureDelimiter(text: string): string | undefined {
   const lines = text.split("\n");
   const i = lines.findIndex((l) => SIGNATURE_DELIMITER.test(l));
-  if (i < 0) return undefined;
-  const before = lines.slice(0, i).join("\n").trim();
+  if (i < 1) return undefined;
+  const before = textBefore(lines, i);
   return before === "" ? undefined : before;
 }
 
@@ -121,7 +124,9 @@ function fromHtml(html: string, fullText: string): NewPartResult {
     if (text === "") return undetermined(fullText);
     result = { text, status: "stripped", signatureStripped: false };
   }
-  const sigAt = earliest(SIGNATURE_MARKERS, html.slice(0, quoteAt ?? html.length));
+  // A signature block counts only when cutting there shortens the result,
+  // so a signature inside the quoted part (after quoteAt) never applies.
+  const sigAt = earliest(SIGNATURE_MARKERS, html);
   if (sigAt === undefined) return result;
   const beforeSig = htmlPrefixText(html, sigAt);
   if (beforeSig === "" || beforeSig.length >= result.text.length) return result;
