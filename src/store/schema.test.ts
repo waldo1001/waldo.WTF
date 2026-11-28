@@ -1,6 +1,10 @@
 import Database from "better-sqlite3";
 import { describe, expect, it } from "vitest";
-import { CURRENT_SCHEMA_VERSION, applyMigrations } from "./schema.js";
+import {
+  CURRENT_SCHEMA_VERSION,
+  THREAD_NAVIGATION_MIGRATION,
+  applyMigrations,
+} from "./schema.js";
 import { hashToken } from "../auth/oauth/token-hash.js";
 
 function userVersion(db: Database.Database): number {
@@ -24,7 +28,7 @@ describe("schema / applyMigrations", () => {
     expect(userVersion(db)).toBe(0);
     applyMigrations(db);
     expect(userVersion(db)).toBe(CURRENT_SCHEMA_VERSION);
-    expect(CURRENT_SCHEMA_VERSION).toBe(22);
+    expect(CURRENT_SCHEMA_VERSION).toBe(23);
   });
 
   it("creates all four tables and expected indices", () => {
@@ -1080,7 +1084,7 @@ describe("schema / teams_channel_subscriptions tenant_id (migration 15)", () => 
     applyMigrations(db);
 
     expect(userVersion(db)).toBe(CURRENT_SCHEMA_VERSION);
-    expect(CURRENT_SCHEMA_VERSION).toBe(22);
+    expect(CURRENT_SCHEMA_VERSION).toBe(23);
     expect(hasColumn(db, "teams_channel_subscriptions", "tenant_id")).toBe(
       true,
     );
@@ -1773,7 +1777,7 @@ describe("schema / recipients + sender identity (migration 22)", () => {
     const db = new Database(":memory:");
     seedV21(db);
     applyMigrations(db);
-    expect(userVersion(db)).toBe(22);
+    expect(userVersion(db)).toBe(CURRENT_SCHEMA_VERSION);
     const cols = columns(db, "messages");
     for (const name of ["sender_id", "sender_type", "sent_by_owner", "recipients_json"]) {
       expect(cols.find((c) => c.name === name)?.notnull).toBe(0);
@@ -1918,5 +1922,108 @@ describe("schema / recipients + sender identity (migration 22)", () => {
     db.prepare("UPDATE messages SET body = 'bravo' WHERE id = 'f1'").run();
     expect(db.prepare("SELECT rowid FROM messages_fts WHERE messages_fts MATCH 'bravo'").all()).toHaveLength(1);
     expect(db.prepare("SELECT rowid FROM messages_fts WHERE messages_fts MATCH 'alpha'").all()).toHaveLength(0);
+  });
+});
+
+// Jarvis B (migration 23, on top of item A's v22). Version comes from
+// THREAD_NAVIGATION_MIGRATION.
+describe("schema / thread navigation (subject_key + thread index)", () => {
+  const V = THREAD_NAVIGATION_MIGRATION;
+
+  const columns = (db: Database.Database) =>
+    db.prepare("PRAGMA table_info(messages)").all() as {
+      name: string;
+      notnull: number;
+    }[];
+
+  const insertRaw = (
+    db: Database.Database,
+    id: string,
+    source: string,
+    threadId: string | null,
+    threadName: string | null,
+  ): void => {
+    db.prepare(
+      `INSERT INTO messages (id, source, account, native_id, thread_id, thread_name, sent_at, imported_at)
+       VALUES (?, ?, 'a@example.test', ?, ?, ?, 1, 1)`,
+    ).run(id, source, `native-${id}`, threadId, threadName);
+  };
+
+  const rows = (db: Database.Database) =>
+    db
+      .prepare("SELECT id, thread_id, subject_key FROM messages ORDER BY id")
+      .all() as { id: string; thread_id: string | null; subject_key: string | null }[];
+
+  it("is the latest migration on this branch", () => {
+    expect(CURRENT_SCHEMA_VERSION).toBe(V);
+  });
+
+  it("adds a nullable messages.subject_key and both indexes on a fresh db", () => {
+    const db = new Database(":memory:");
+    applyMigrations(db);
+    const col = columns(db).find((c) => c.name === "subject_key");
+    expect(col?.notnull).toBe(0);
+    expect(objectNames(db, "index")).toEqual(
+      expect.arrayContaining([
+        "idx_messages_thread_sent",
+        "idx_messages_account_subject_key",
+      ]),
+    );
+  });
+
+  it("backfills subject_key for outlook rows only and leaves thread_id byte-identical", () => {
+    const db = new Database(":memory:");
+    applyMigrations(db);
+    insertRaw(db, "o1", "outlook", "conv-A==", "RE: Quarterly planning review");
+    insertRaw(db, "o2", "outlook", "conv-B==", "FW: hi");
+    insertRaw(db, "o3", "outlook", null, null);
+    insertRaw(db, "t1", "teams", "19:chat", "Quarterly planning review");
+    db.exec(`
+      DROP INDEX idx_messages_thread_sent;
+      DROP INDEX idx_messages_account_subject_key;
+      PRAGMA user_version = ${V - 1};
+    `);
+
+    applyMigrations(db);
+
+    expect(userVersion(db)).toBe(CURRENT_SCHEMA_VERSION);
+    expect(rows(db)).toEqual([
+      { id: "o1", thread_id: "conv-A==", subject_key: "quarterly planning review" },
+      { id: "o2", thread_id: "conv-B==", subject_key: null },
+      { id: "o3", thread_id: null, subject_key: null },
+      { id: "t1", thread_id: "19:chat", subject_key: null },
+    ]);
+    expect(objectNames(db, "index")).toEqual(
+      expect.arrayContaining([
+        "idx_messages_thread_sent",
+        "idx_messages_account_subject_key",
+      ]),
+    );
+  });
+
+  it("re-applying is a no-op: one subject_key column, same values", () => {
+    const db = new Database(":memory:");
+    applyMigrations(db);
+    insertRaw(db, "o1", "outlook", "conv-A==", "RE: Quarterly planning review");
+    db.exec(`PRAGMA user_version = ${V - 1}`);
+    applyMigrations(db);
+    db.exec(`PRAGMA user_version = ${V - 1}`);
+    applyMigrations(db);
+
+    expect(columns(db).filter((c) => c.name === "subject_key")).toHaveLength(1);
+    expect(rows(db)).toEqual([
+      { id: "o1", thread_id: "conv-A==", subject_key: "quarterly planning review" },
+    ]);
+  });
+
+  it("the thread window query uses idx_messages_thread_sent", () => {
+    const db = new Database(":memory:");
+    applyMigrations(db);
+    const plan = db
+      .prepare(
+        "EXPLAIN QUERY PLAN SELECT id FROM messages WHERE thread_id = ? AND sent_at < ? ORDER BY sent_at DESC, id DESC LIMIT 5",
+      )
+      .all("x", 1) as { detail: string }[];
+    expect(plan.map((p) => p.detail).join(" ")).toMatch(/idx_messages_thread_sent/);
   });
 });

@@ -1,7 +1,11 @@
 import type { Database } from "better-sqlite3";
 import { hashToken } from "../auth/oauth/token-hash.js";
+import { subjectKey } from "../text/subject-key.js";
 
-export const CURRENT_SCHEMA_VERSION = 22;
+export const CURRENT_SCHEMA_VERSION = 23;
+
+// Jarvis B (thread navigation), on top of item A's v22.
+export const THREAD_NAVIGATION_MIGRATION = 23;
 
 const MIGRATION_1 = `
 CREATE TABLE IF NOT EXISTS messages (
@@ -607,6 +611,39 @@ function migrateV22(db: Database): void {
   }
 }
 
+// Jarvis B (thread navigation): messages.subject_key (normalised Outlook
+// subject, see src/text/subject-key.ts) for find_related, an index on
+// (thread_id, sent_at) for anchored get_thread windows (before this, a
+// thread read walked idx_messages_sent_at over every row), and a partial
+// index for the subject lookup. thread_id values are never rewritten:
+// steering rules, list_threads and Jarvis tasks key on them.
+// Guarded + recomputing, because rewind-and-reapply tests re-run it.
+function migrateThreadNavigation(db: Database): void {
+  const columns = db.prepare("PRAGMA table_info(messages)").all() as {
+    name: string;
+  }[];
+  // Empty = table absent (partial test fixtures that start above v1).
+  if (columns.length === 0) return;
+  if (!columns.some((c) => c.name === "subject_key")) {
+    db.exec("ALTER TABLE messages ADD COLUMN subject_key TEXT");
+  }
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_messages_thread_sent
+      ON messages(thread_id, sent_at);
+    CREATE INDEX IF NOT EXISTS idx_messages_account_subject_key
+      ON messages(account, subject_key, sent_at) WHERE subject_key IS NOT NULL;
+  `);
+  const rows = db
+    .prepare(
+      "SELECT id, thread_name FROM messages WHERE source = 'outlook' AND thread_name IS NOT NULL",
+    )
+    .all() as { id: string; thread_name: string }[];
+  const update = db.prepare("UPDATE messages SET subject_key = ? WHERE id = ?");
+  for (const r of rows) {
+    update.run(subjectKey(r.thread_name) ?? null, r.id);
+  }
+}
+
 export function applyMigrations(db: Database): void {
   const current = (
     db.prepare("PRAGMA user_version").get() as { user_version: number }
@@ -680,6 +717,9 @@ export function applyMigrations(db: Database): void {
     }
     if (current < 22) {
       migrateV22(db);
+    }
+    if (current < THREAD_NAVIGATION_MIGRATION) {
+      migrateThreadNavigation(db);
     }
     db.exec(`PRAGMA user_version = ${CURRENT_SCHEMA_VERSION}`);
   });

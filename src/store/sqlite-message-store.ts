@@ -22,6 +22,7 @@ import {
 } from "./message-store.js";
 import { escapeLikePattern } from "./like-pattern.js";
 import { applyMigrations } from "./schema.js";
+import { subjectKey } from "../text/subject-key.js";
 import {
   buildSteeringPredicate,
   type SteeringPredicate,
@@ -73,6 +74,12 @@ interface MessageRow {
   sender_type: string | null;
   sent_by_owner: number | null;
   recipients_json: string | null;
+}
+
+// Write-only columns: stored for indexing, never projected back into a
+// Message (pinned by the "pinned read shapes" tests).
+interface MessageWriteRow extends MessageRow {
+  subject_key: string | null;
 }
 
 interface SyncStateRow {
@@ -151,7 +158,7 @@ const boolToInt = (value: boolean | undefined): number | null => {
 
 export class SqliteMessageStore implements MessageStore {
   private readonly existsStmt: Statement<[string]>;
-  private readonly upsertStmt: Statement<MessageRow>;
+  private readonly upsertStmt: Statement<MessageWriteRow>;
   private readonly deleteStmt: Statement<[string]>;
   private readonly getSyncStmt: Statement<[string, string, string]>;
   private readonly setSyncStmt: Statement<
@@ -188,13 +195,15 @@ export class SqliteMessageStore implements MessageStore {
         thread_id, thread_name, sender_name, sender_email,
         sent_at, imported_at, is_read, body, body_html, raw_json,
         chat_type, reply_to_id, mentions_json, from_me,
-        sender_id, sender_type, sent_by_owner, recipients_json
+        sender_id, sender_type, sent_by_owner, recipients_json,
+        subject_key
       ) VALUES (
         @id, @source, @account, @native_id,
         @thread_id, @thread_name, @sender_name, @sender_email,
         @sent_at, @imported_at, @is_read, @body, @body_html, @raw_json,
         @chat_type, @reply_to_id, @mentions_json, @from_me,
-        @sender_id, @sender_type, @sent_by_owner, @recipients_json
+        @sender_id, @sender_type, @sent_by_owner, @recipients_json,
+        @subject_key
       )
       ON CONFLICT(id) DO UPDATE SET
         source = excluded.source,
@@ -217,7 +226,8 @@ export class SqliteMessageStore implements MessageStore {
         sender_id = excluded.sender_id,
         sender_type = excluded.sender_type,
         sent_by_owner = excluded.sent_by_owner,
-        recipients_json = excluded.recipients_json
+        recipients_json = excluded.recipients_json,
+        subject_key = excluded.subject_key
     `);
     this.deleteStmt = db.prepare("DELETE FROM messages WHERE id = ?");
     this.getSyncStmt = db.prepare(
@@ -1191,7 +1201,7 @@ function fromRow(r: MessageRow): Message {
   };
 }
 
-function toRow(m: Message): MessageRow {
+function toRow(m: Message): MessageWriteRow {
   return {
     id: m.id,
     source: m.source,
@@ -1218,6 +1228,8 @@ function toRow(m: Message): MessageRow {
     sent_by_owner:
       m.byOwner !== undefined ? (m.byOwner ? 1 : 0) : m.fromMe === true ? 1 : null,
     recipients_json: m.recipients === undefined ? null : JSON.stringify(m.recipients),
+    subject_key:
+      m.source === "outlook" ? (subjectKey(m.threadName) ?? null) : null,
   };
 }
 

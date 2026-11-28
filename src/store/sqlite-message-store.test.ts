@@ -343,3 +343,36 @@ describe("SqliteMessageStore pinned read shapes (jarvis B)", () => {
     ]);
   });
 });
+
+describe("SqliteMessageStore subject_key on upsert (jarvis B)", () => {
+  const keys = (db: Database.Database) =>
+    db
+      .prepare("SELECT id, subject_key FROM messages ORDER BY id")
+      .all() as { id: string; subject_key: string | null }[];
+
+  it("writes subject_key for outlook rows and NULL for other sources", async () => {
+    const db = new Database(":memory:");
+    const store = new SqliteMessageStore(db);
+    await store.upsertMessages([
+      baseMsg("o1", { threadName: "RE: Quarterly planning review" }),
+      baseMsg("t1", { source: "teams", threadName: "Quarterly planning review" }),
+    ]);
+    expect(keys(db)).toEqual([
+      { id: "o1", subject_key: "quarterly planning review" },
+      { id: "t1", subject_key: null },
+    ]);
+  });
+
+  it("writes NULL for a stub row without threadName and recomputes on update", async () => {
+    const db = new Database(":memory:");
+    const store = new SqliteMessageStore(db);
+    await store.upsertMessages([baseMsg("o1")]);
+    expect(keys(db)).toEqual([{ id: "o1", subject_key: null }]);
+    await store.upsertMessages([
+      baseMsg("o1", { threadName: "FW: Quarterly planning review" }),
+    ]);
+    expect(keys(db)).toEqual([
+      { id: "o1", subject_key: "quarterly planning review" },
+    ]);
+  });
+});
