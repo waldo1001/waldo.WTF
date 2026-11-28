@@ -24,7 +24,7 @@ on in my life?" return a better answer?* If no, don't build it.
 
 Nine tools total. Claude chooses which to call.
 
-### `get_recent_activity(hours, sources?, accounts?, kinds?, to?, exclude_system_events?)`
+### `get_recent_activity(hours, sources?, accounts?, kinds?, to?, exclude_system_events?, include_removed?)`
 
 "What's happened recently — and what's coming up". Default `kinds` is
 `["message", "event"]`: a single chronological `items` feed mixing past
@@ -55,7 +55,7 @@ accounts?"* (`kinds: ["message"]`) or *"Which mails from today am I
 still on the hook for?"* — Claude reads `replied=false` rows to build
 the last answer.
 
-### `search(query?, sender_email?, sender_name?, by_owner?, recipient_email?, after?, before?, limit?, include_body?, kinds?, exclude_system_events?)`
+### `search(query?, sender_email?, sender_name?, by_owner?, recipient_email?, after?, before?, limit?, include_body?, kinds?, exclude_system_events?, include_removed?)`
 
 Full-text search via SQLite FTS5 over `thread_name`, `sender_name`,
 `body`, plus optional structured filters on the stored From header and
@@ -110,7 +110,7 @@ Typical prompts:
 - *"Did I mail Alice about it after Tuesday?"* →
   `by_owner: true`, `recipient_email: "<her address>"`, `after: "<iso>"`.
 
-### `get_thread(thread_id, limit?, include_body?, from_start?, before?, after?, around_time?, around_message_id?, exclude_system_events?)`
+### `get_thread(thread_id, limit?, include_body?, from_start?, before?, after?, around_time?, around_message_id?, exclude_system_events?, include_removed?)`
 
 Pull a conversation given a `thread_id` returned by one of the other
 tools. Used to get back-and-forth context. Resolves by the stored
@@ -227,6 +227,39 @@ system events out before the limit is applied. In `get_thread` the
 `around_message_id` that points at a system event is still returned as the
 anchor.
 
+### Outlook mail state: read, flag, categories, importance, location
+
+Since 2026-11-28 every Outlook message in `search`, `get_thread` and
+`get_recent_activity` says what you did with it in Outlook (fields omitted when
+absent):
+
+| Field | Shape | Absent means |
+|---|---|---|
+| `isRead` | `true` / `false` | Unknown, **never** "unread". |
+| `flagStatus` | `"notFlagged"` / `"flagged"` / `"complete"` | Unknown. |
+| `importance` | `"low"` / `"normal"` / `"high"` | Unknown. |
+| `categories` | non-empty list of category names | None when `isRead` is present, otherwise unknown. |
+| `location` | `"inbox"` / `"sentItems"`, or for removed mail `"archive"` / `"deletedItems"` / `"junk"` / `"otherFolder"` / `"deleted"` (gone from the mailbox) / `"removed"` (destination unknown) | Not an Outlook message. |
+| `locationChangedAt` | ISO 8601 | Present only on removed mail: when the lake saw it leave. |
+
+State of mail in Inbox / Sent Items follows Outlook on every sync tick. Mail
+that leaves those folders (archived, moved, deleted) is **kept** as removed mail
+with its plain-text body, sender, recipients and thread, but without the HTML;
+its state is frozen at the moment it left. Defaults:
+
+- `search` and `get_recent_activity` leave removed mail out unless
+  `include_removed: true` (then each carries `location` + `locationChangedAt`).
+- `get_thread` **includes** removed mail by default, marked the same way: an
+  archived mail in a thread is a handled mail, not a gap. `include_removed:
+  false` leaves it out.
+- `list_threads` counts only mail still in Inbox / Sent Items and adds
+  `removedMessageCount`; `include_removed: true` counts everything.
+- `find_related` counts removed mail and reports `removedMessageCount` per
+  thread and `threadRemovedMessageCount` for the anchor's thread.
+
+Typical prompt: *"Which flagged mails from last week did I not complete yet?"*
+-> `search` / `get_recent_activity` and look at `flagStatus`.
+
 ### `find_events(from?, to?, accounts?, subject_contains?, attendee?, order?, limit?, include_muted?)`
 
 Agenda **and** history search over calendar events. Default (no args):
@@ -286,7 +319,7 @@ recording restart) — this always returns the most recently fetched
 Which accounts are known to the sync worker. Used by Claude at the
 start of a session so it knows which tenants exist.
 
-### `list_threads(source)`
+### `list_threads(source, include_removed?)`
 
 Diagnostic inventory of every distinct thread stored for a given
 source (`outlook`, `teams`, `teams-channel`, `whatsapp`, or
@@ -298,7 +331,10 @@ Use it to: (a) discover the opaque `threadId` values that `get_thread`
 expects, (b) detect bifurcated threads — e.g. a WhatsApp export
 re-imported under a different filename produces two rows with the same
 display name but distinct `threadId`s. **Not affected by steering
-rules** — diagnostic tools always return the full inventory.
+rules**: diagnostic tools always return the full inventory. For Outlook the
+counts cover mail still in Inbox / Sent Items; `removedMessageCount` says how
+much archived / moved / deleted mail the thread also has, and
+`include_removed: true` counts it and lists threads with only removed mail.
 
 Typical prompt: *"List every WhatsApp thread in the lake — are any of
 them split into duplicates?"*
@@ -319,7 +355,9 @@ with `around_message_id`), `byOwnerCount` (how many stored messages in
 that thread you sent; absent = none), and, when Outlook's conversationIndex is
 stored, `conversationStartedAt` plus `conversationStartMissing: true`
 when the mail that started that conversation is not in the lake. Not
-filtered by steering.
+filtered by steering. Removed (archived, moved, deleted) mail counts too;
+`removedMessageCount` / `threadRemovedMessageCount` say how much of it there
+is (absent = none).
 
 Typical prompt: *"Did I ever answer that reminder from 9 November?"*
 -> `search` finds the reminder, `find_related` surfaces your reply in
