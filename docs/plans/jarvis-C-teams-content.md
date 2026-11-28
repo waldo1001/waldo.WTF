@@ -394,3 +394,29 @@ addresses or message content.
    leave for later?
 4. Is exposing the reactor's Graph `userId` acceptable, or should reactions carry only
    `userName` + `byOwner`? (A already exposes `senderId` with the same kind of id.)
+
+## 14. Implementation notes (deviations accepted by the orchestrator 2026-11-28)
+
+Built on main 939447b (schema 23, A and B merged). Deviations from sections 4-8:
+
+1. `exclude_system_events` filters on A's `sender_type IS NOT 'system'` column (live: 4564/4564
+   rows agree with `eventDetail`), not on `json_extract(raw_json, '$.eventDetail')`.
+   `systemEvent` in the response is still derived from `eventDetail`; test 43 pins the equivalence.
+2. get_thread reads through B's `getThreadWindow`. `excludeSystemEvents` is an option of
+   `GetThreadWindowOptions` and applies to every slice query and to the `exists` queries behind
+   `hasMoreBefore` / `hasMoreAfter` (flags then mean "more non-system rows"). Legacy `getThread`
+   is not changed.
+3. `around_message_id` pointing at a system event with `exclude_system_events: true`: the
+   anchor is still returned (explicitly requested); the rest of the window skips system events.
+   Documented in the get_thread description.
+4. Owner id via A's existing `store.getAccountOwnerObjectId(username)`, once per account per
+   call, compared case-insensitively (like A's `markTeamsOwner`).
+5. Reactor names via a new `getSenderNamesForThreads(threadIds)` over A's `sender_id` and
+   B's `(thread_id, sent_at)` index.
+6. A narrowed `messages_au` to `AFTER UPDATE OF body, thread_name, sender_name`; the backfill
+   updates `body`, so FTS stays in sync (test on the schema-23 db). The in-memory store in
+   `src/testing/in-memory-message-store.ts` also implements the new option and lookup.
+7. Read-time fields live in `src/mcp/tools/teams-content-projection.ts`
+   (`projectTeamsContent(m, ctx)` + `TEAMS_CONTENT_FIELDS_DESCRIPTION`), mirroring A's
+   `identity-projection.ts`. The two snippet helpers move to one `plainText(m)` in
+   `body-projection.ts`. The sync mappers only gain the `body` line.
