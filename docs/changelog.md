@@ -13,6 +13,10 @@ skill.
 
 ## 2026-11-28
 
+- **Recipients, owner flag and Teams sender identity** on `search`, `get_thread` and `get_recent_activity` (Jarvis facts item A): additive `toRecipients` / `ccRecipients` / `bccRecipients` (Outlook, 50 per list, `recipientsTruncated`), tri-state `byOwner` (absent = unknown), `senderId` / `senderType` (Teams). Existing keys unchanged and pinned by tests. Plan: [jarvis-A-recipients-owner-identity.md](plans/jarvis-A-recipients-owner-identity.md); fields in [user-guide.md](user-guide.md#recipients-owner-flag-and-sender-identity).
+- `search` gains `by_owner` and `recipient_email` filters ("what did I send to X after T").
+- Teams owner rows are now recognised from the Graph user id versus the owner object id from MSAL (never display names), so `fromMe: true` and `replied` now also work for Teams; Teams bots and connectors get a `senderName`.
+- Schema v21 -> v22: new message columns, `accounts.owner_object_id`, backfill from `raw_json`, `messages_au` FTS trigger narrowed to the indexed columns (runs automatically at boot). Recipe: [recipients-owner-identity](migrations/recipients-owner-identity.md).
 - Fixed flaky `fs-node` watch tests (failed at random under full-suite load and tripped the 90% branch gate on `src/fs-node.ts`): new exported `watchDir(dir, glob, onEvent, onReady?)` exposes chokidar's `ready`; tests wait for it instead of a fixed 200 ms sleep. No runtime behaviour change. Plan: [fix-fs-node-watch-flake.md](plans/done/fix-fs-node-watch-flake.md).
 
 ## 2026-11-11

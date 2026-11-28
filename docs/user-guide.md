@@ -44,9 +44,9 @@ question is purely about messages and the mixed feed would just add
 noise. `kinds: ["event"]` returns event items only, still in the new
 `items` shape.
 
-Each message item carries an optional `replied: boolean` — true iff
-the latest in-window message in that thread has `fromMe: true` (your
-own reply). Answers *"did I reply to X?"* in a single call. Messages
+Each message item carries an optional `replied: boolean`: true iff
+the latest in-window message in that thread was sent by you (Outlook
+Sent Items, and since 2026-11-28 also Teams). Answers *"did I reply to X?"* in a single call. Messages
 without a `threadId` are not annotated.
 
 Typical prompt: *"What's on my plate?"* (mixed feed — recent mail plus
@@ -55,12 +55,12 @@ accounts?"* (`kinds: ["message"]`) or *"Which mails from today am I
 still on the hook for?"* — Claude reads `replied=false` rows to build
 the last answer.
 
-### `search(query?, sender_email?, sender_name?, after?, before?, limit?, include_body?, kinds?)`
+### `search(query?, sender_email?, sender_name?, by_owner?, recipient_email?, after?, before?, limit?, include_body?, kinds?)`
 
 Full-text search via SQLite FTS5 over `thread_name`, `sender_name`,
 `body`, plus optional structured filters on the stored From header and
-`sent_at`. At least one of `query`, `sender_email`, or `sender_name`
-must be present.
+`sent_at`. At least one of `query`, `sender_email`, `sender_name`,
+`by_owner` or `recipient_email` must be present.
 
 `kinds` defaults to `["message"]`, keeping the original response shape
 (each hit carries `message` directly). Pass `kinds: ["transcript"]` or
@@ -80,6 +80,11 @@ their own steering predicates — same carve-out as `get_event`).
   it in the body.
 - `sender_name` — case-insensitive substring match on the From header
   display name. Handles "Gunter Peeters" vs "Peeters, Gunter".
+- `by_owner` - `true`: only messages you sent; `false`: only messages
+  known not to be from you. Messages whose owner is unknown match
+  neither (see [byOwner](#recipients-owner-flag-and-sender-identity)).
+- `recipient_email` - case-insensitive exact match on any To / Cc / Bcc
+  address (Outlook only).
 - `after` / `before` — ISO 8601 bounds on `sent_at`. `after` is
   inclusive, `before` is exclusive.
 - When `query` is omitted, results are ordered `sent_at DESC` instead
@@ -102,6 +107,8 @@ Typical prompts:
   `sender_name: "defrancq"`, `query: "pricing"`.
 - *"Did anyone say 'budget' in a meeting recently?"* →
   `query: "budget"`, `kinds: ["transcript"]`.
+- *"Did I mail Alice about it after Tuesday?"* →
+  `by_owner: true`, `recipient_email: "<her address>"`, `after: "<iso>"`.
 
 ### `get_thread(thread_id, limit?, include_body?, from_start?)`
 
@@ -141,6 +148,30 @@ Typical flow: Claude calls `search` → picks a result → calls
 Every projection (`search`, `get_recent_activity`, `get_thread`)
 echoes an optional `threadId` field on each message, so the round-trip
 needs no guessing.
+
+### Recipients, owner flag and sender identity
+
+Since 2026-11-28 every message object in `search`, `get_thread` and
+`get_recent_activity` can carry these additive fields. Each one is
+omitted when absent; the existing fields are unchanged.
+
+| Field | Shape | Sources | Absent means |
+|---|---|---|---|
+| `toRecipients`, `ccRecipients` | `[{name?, email}]` | Outlook | Recipients unknown (not Outlook, or the stored copy has no full mail payload). `[]` = known and empty. |
+| `bccRecipients` | same | Outlook | No Bcc known (Graph only shows Bcc on mail you sent). Present only when non-empty. |
+| `recipientsTruncated` | `true` | Outlook | No list cut. Each list is capped at 50 entries. |
+| `byOwner` | boolean | Outlook, Teams, Teams channels | Unknown. `false` is a real "not you". WhatsApp and Viva Engage are always unknown. |
+| `senderType` | `"user"`, `"application"`, `"system"` | Teams, Teams channels | Not a Teams message, or a Teams message without sender and event (deleted). `"system"` = call started/ended, members added and similar events. |
+| `senderId` | string | Teams, Teams channels | System event or non-Teams message. Entra object id (person) or app id (bot/connector); stable when display names change. |
+
+How `byOwner` is decided: Outlook Sent Items = true; an Inbox mail = true
+only when the sender address is the account username (mail you sent from an
+alias counts as false; its Sent Items copy is still true). Teams = the
+message's Graph user id compared with your own object id from the login
+(`homeAccountId`), never the display name; bots, connectors and system events
+are false. Teams messages synced before 2026-11-28 get their flag on the first
+Teams sync after the upgrade. `get_thread` keeps emitting `fromMe: true` for
+your messages, now also for Teams.
 
 ### `find_events(from?, to?, accounts?, subject_contains?, attendee?, order?, limit?, include_muted?)`
 
@@ -872,7 +903,8 @@ Event-targeted:
 ### Carve-out for your own replies
 
 `sender_email`, `sender_domain`, and `body_contains` rules **do not
-mute rows with `fromMe: true`** — ingested from Outlook Sent Items.
+mute rows with `fromMe: true`** (Outlook Sent Items, and since
+2026-11-28 your own Teams messages).
 Muting a correspondent must not hide your own outgoing reply in that
 thread, otherwise `replied=true` annotations would under-report. The
 two thread-level rule types (`thread_id`, `thread_name_contains`)

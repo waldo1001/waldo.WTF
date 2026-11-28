@@ -381,6 +381,14 @@ Plan: [docs/plans/done/oauth-mcp-auth-slice-5-live-smoke.md](docs/plans/done/oau
 
 ---
 
+## Jarvis facts (2026-11)
+
+- [x] **A - recipients and owner identity** (2026-11-28, branch `jarvis/A-recipients-owner`, not yet deployed): schema v22, Outlook recipients, tri-state `byOwner`, Teams `senderId` / `senderType`, `search` `by_owner` / `recipient_email`. Plan: [docs/plans/jarvis-A-recipients-owner-identity.md](docs/plans/jarvis-A-recipients-owner-identity.md). Live proof pending after `/deploy-local`.
+  - Teams chat messages carry no UPN, so the owner check uses `from.user.id` versus the oid part of MSAL `homeAccountId`; the owner id is persisted in `accounts.owner_object_id` for read-time use (item C reactions).
+  - Outlook owner-by-address is weak (up to 7 sender addresses per account in Sent Items), so the Sent Items folder stays the main signal; alias mail in the Inbox is a known false negative.
+
+---
+
 ## Open questions (from brief §10)
 
 - [ ] Will all 4 Microsoft accounts give `Mail.Read` without admin consent? (dynex.be ✅)
