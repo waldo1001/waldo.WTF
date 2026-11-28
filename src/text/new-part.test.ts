@@ -196,6 +196,13 @@ describe("extractNewPart: HTML without a marker falls back to the text path", ()
   });
 });
 
+describe("extractNewPart: HTML without a marker, header block at the top of the text", () => {
+  it("is undetermined and returns the full text, without looking for a signature", () => {
+    const html = wrap(`<p>From: Sender Two<br>Sent: Monday</p><div id="Signature">Sender Two</div>`);
+    expect(fromHtml(html)).toEqual({ text: full(html), status: "undetermined", signatureStripped: false });
+  });
+});
+
 describe("extractNewPart: evidence-shaped fixture", () => {
   it("short reply + sign-off + mobile signature + reference container with nested blockquote and table -> only the reply and its sign-off", () => {
     const html = wrap(

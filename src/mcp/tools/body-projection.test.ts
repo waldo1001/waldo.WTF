@@ -2,9 +2,11 @@ import { describe, expect, it } from "vitest";
 import type { Message } from "../../store/types.js";
 import {
   MAX_BODY_CHARS,
+  NEW_PART_FIELDS_DESCRIPTION,
   TRUNCATION_SENTINEL,
   plainText,
   projectBody,
+  projectNewPart,
   snippetOf,
 } from "./body-projection.js";
 
@@ -102,3 +104,79 @@ describe("plainText source routing (mutation kills)", () => {
   });
 });
 
+
+describe("projectNewPart (Jarvis E)", () => {
+  const outlook = (o: Partial<Message> = {}): Message =>
+    mk({ id: "outlook:a@example.test:1", source: "outlook", ...o });
+  const REPLY_HTML =
+    '<div>Lorem new.</div><div id="Signature">Sender One</div><div id="divRplyFwdMsg">Quoted.</div>';
+
+  it("is empty and not skipped for non-outlook sources", () => {
+    expect(projectNewPart(mk({ body: "teams text" }), 400_000)).toEqual({
+      fields: {},
+      consumed: 0,
+      skipped: false,
+    });
+  });
+
+  it("is empty and not skipped for an outlook row without any body", () => {
+    expect(projectNewPart(outlook(), 400_000)).toEqual({ fields: {}, consumed: 0, skipped: false });
+  });
+
+  it("projects newPart, newPartStatus and newPartSignatureStripped, consuming the newPart length", () => {
+    const r = projectNewPart(outlook({ body: "Lorem new.\nSender One\nQuoted.", bodyHtml: REPLY_HTML }), 400_000);
+    expect(r).toEqual({
+      fields: { newPart: "Lorem new.", newPartStatus: "stripped", newPartSignatureStripped: true },
+      consumed: "Lorem new.".length,
+      skipped: false,
+    });
+  });
+
+  it("omits newPartSignatureStripped and newPartTruncated when false", () => {
+    const r = projectNewPart(outlook({ body: "plain original" }), 400_000);
+    expect(r.fields).toEqual({ newPart: "plain original", newPartStatus: "no_quote_found" });
+  });
+
+  it("uses plainText (bodyHtml rendered) as the fallback when body is not stored", () => {
+    const r = projectNewPart(outlook({ bodyHtml: "<div>Only html.</div>" }), 400_000);
+    expect(r.fields).toEqual({ newPart: "Only html.", newPartStatus: "no_quote_found" });
+  });
+
+  it("head-truncates above MAX_BODY_CHARS and sets newPartTruncated", () => {
+    const long = "y".repeat(MAX_BODY_CHARS + 5);
+    const r = projectNewPart(outlook({ body: long }), 400_000);
+    expect(r.fields.newPart).toBe("y".repeat(MAX_BODY_CHARS) + TRUNCATION_SENTINEL);
+    expect(r.fields.newPartTruncated).toBe(true);
+    expect(r.consumed).toBe(MAX_BODY_CHARS);
+  });
+
+  it("is skipped when the budget cannot hold the newPart", () => {
+    expect(projectNewPart(outlook({ body: "0123456789" }), 9)).toEqual({ fields: {}, consumed: 0, skipped: true });
+    expect(projectNewPart(outlook({ body: "x" }), 0)).toEqual({ fields: {}, consumed: 0, skipped: true });
+    const long = "y".repeat(MAX_BODY_CHARS + 5);
+    expect(projectNewPart(outlook({ body: long }), MAX_BODY_CHARS - 1).skipped).toBe(true);
+  });
+
+  it("fits exactly at the budget boundary", () => {
+    expect(projectNewPart(outlook({ body: "0123456789" }), 10)).toMatchObject({ consumed: 10, skipped: false });
+  });
+});
+
+describe("NEW_PART_FIELDS_DESCRIPTION (Jarvis E)", () => {
+  it("names the fields, the three statuses and what absence means", () => {
+    for (const s of [
+      "include_new_part",
+      "`newPart`",
+      "`newPartStatus`",
+      "`newPartTruncated`",
+      "`newPartSignatureStripped`",
+      "stripped",
+      "no_quote_found",
+      "undetermined",
+      "not computed",
+      "Outlook",
+    ]) {
+      expect(NEW_PART_FIELDS_DESCRIPTION).toContain(s);
+    }
+  });
+});

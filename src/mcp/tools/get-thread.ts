@@ -8,9 +8,12 @@ import {
 import type { ChatType, Message, MessageSource } from "../../store/types.js";
 import {
   MAX_TOTAL_BODY_CHARS,
+  NEW_PART_FIELDS_DESCRIPTION,
   plainText,
   projectBody,
+  projectNewPart,
   snippetOf,
+  type ProjectedNewPart,
 } from "./body-projection.js";
 import {
   IDENTITY_FIELDS_DESCRIPTION,
@@ -37,6 +40,7 @@ export interface GetThreadParams {
   readonly thread_id: string;
   readonly limit?: number;
   readonly include_body?: boolean;
+  readonly include_new_part?: boolean;
   readonly from_start?: boolean;
   readonly before?: string;
   readonly after?: string;
@@ -49,7 +53,8 @@ export interface GetThreadParams {
 export interface ProjectedThreadMessage
   extends ProjectedIdentity,
     ProjectedTeamsContent,
-    ProjectedMailState {
+    ProjectedMailState,
+    ProjectedNewPart {
   readonly id: string;
   readonly source: MessageSource;
   readonly account: string;
@@ -93,6 +98,8 @@ export const GET_THREAD_TOOL = {
     "",
     'Pass `include_body: true` only when the user wants the *text* of the messages (e.g. "read me the mail", "what did it say", "summarize"). Otherwise the default (snippets only) is cheaper on context. Very long bodies are head-truncated and flagged with `bodyTruncated: true`; when the per-call body budget is exhausted, later messages are returned without a body and the response carries `bodyBudgetExhausted: true`.',
     "",
+    "Pass `include_new_part: true` for the reply itself without the quoted chain (cheaper than include_body for long reply threads); it can be combined with include_body.",
+    "",
     "`fromMe: true` (existing) is emitted only for owner messages; prefer `byOwner`, which also distinguishes \"not the owner\" from \"unknown\".",
     "",
     IDENTITY_FIELDS_DESCRIPTION,
@@ -101,6 +108,8 @@ export const GET_THREAD_TOOL = {
     "",
     MAIL_STATE_FIELDS_DESCRIPTION,
     "Unlike search, get_thread returns removed Outlook mail by default, each marked with `location` + `locationChangedAt` (an archived mail is a handled mail, not a gap in the thread). Pass `include_removed: false` to leave it out.",
+    "",
+    NEW_PART_FIELDS_DESCRIPTION,
   ].join("\n"),
   inputSchema: {
     type: "object",
@@ -121,6 +130,11 @@ export const GET_THREAD_TOOL = {
         type: "boolean",
         description:
           "If true, project the plain-text body of each message (head-truncated per message; later messages may be omitted if the per-call budget is exhausted). Default false.",
+      },
+      include_new_part: {
+        type: "boolean",
+        description:
+          "If true, add `newPart` (only what the sender wrote: no quoted earlier mails, no recognised signature) and `newPartStatus` to each Outlook message. Independent of include_body; shares its per-call budget. Default false.",
       },
       from_start: {
         type: "boolean",
@@ -190,6 +204,12 @@ export async function handleGetThread(
     throw new InvalidParamsError("include_body must be a boolean");
   }
   if (
+    params.include_new_part !== undefined &&
+    typeof params.include_new_part !== "boolean"
+  ) {
+    throw new InvalidParamsError("include_new_part must be a boolean");
+  }
+  if (
     params.from_start !== undefined &&
     typeof params.from_start !== "boolean"
   ) {
@@ -215,23 +235,33 @@ export async function handleGetThread(
   const anchorId =
     anchor.kind === "aroundMessage" ? anchor.id : undefined;
   const includeBody = params.include_body === true;
+  const includeNewPart = params.include_new_part === true;
   let remaining = MAX_TOTAL_BODY_CHARS;
   let exhausted = false;
-  const messages = rows.map((m) => {
+  const messages = rows.map((m): ProjectedThreadMessage => {
     const core = projectCore(m, teamsCtx);
-    const base = m.id === anchorId ? { ...core, isAnchor: true as const } : core;
-    if (!includeBody) return base;
-    const bp = projectBody(m, remaining);
-    if (bp.body === undefined) {
-      if (plainText(m) !== undefined) exhausted = true;
-      return base;
+    let out: ProjectedThreadMessage =
+      m.id === anchorId ? { ...core, isAnchor: true as const } : core;
+    if (includeBody) {
+      const bp = projectBody(m, remaining);
+      if (bp.body === undefined) {
+        if (plainText(m) !== undefined) exhausted = true;
+      } else {
+        remaining -= bp.consumed;
+        out = {
+          ...out,
+          body: bp.body,
+          ...(bp.bodyTruncated && { bodyTruncated: bp.bodyTruncated }),
+        };
+      }
     }
-    remaining -= bp.consumed;
-    return {
-      ...base,
-      body: bp.body,
-      ...(bp.bodyTruncated && { bodyTruncated: bp.bodyTruncated }),
-    };
+    if (includeNewPart) {
+      const np = projectNewPart(m, remaining);
+      if (np.skipped) exhausted = true;
+      remaining -= np.consumed;
+      out = { ...out, ...np.fields };
+    }
+    return out;
   });
   return {
     count: rows.length,

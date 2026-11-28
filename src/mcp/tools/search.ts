@@ -6,7 +6,14 @@ import type {
   SearchHit,
   TranscriptSearchHit,
 } from "../../store/types.js";
-import { MAX_TOTAL_BODY_CHARS, plainText, projectBody } from "./body-projection.js";
+import {
+  MAX_TOTAL_BODY_CHARS,
+  NEW_PART_FIELDS_DESCRIPTION,
+  plainText,
+  projectBody,
+  projectNewPart,
+  type ProjectedNewPart,
+} from "./body-projection.js";
 import {
   IDENTITY_FIELDS_DESCRIPTION,
   projectIdentity,
@@ -41,6 +48,7 @@ export interface SearchParams {
   readonly query?: string;
   readonly limit?: number;
   readonly include_body?: boolean;
+  readonly include_new_part?: boolean;
   readonly include_muted?: boolean;
   readonly sender_email?: string;
   readonly sender_name?: string;
@@ -56,7 +64,8 @@ export interface SearchParams {
 export interface ProjectedSearchMessage
   extends ProjectedIdentity,
     ProjectedTeamsContent,
-    ProjectedMailState {
+    ProjectedMailState,
+    ProjectedNewPart {
   readonly id: string;
   readonly source: Message["source"];
   readonly account: string;
@@ -132,6 +141,8 @@ export const SEARCH_TOOL = {
     "",
     'Pass `include_body: true` only when the user wants the full text of the matched messages (e.g. "read me the mail", "quote what it said"). Otherwise snippets are enough. Bodies are head-truncated per message (flagged with `bodyTruncated: true`) and the response carries `bodyBudgetExhausted: true` when later hits had to be returned without a body to protect context.',
     "",
+    "Pass `include_new_part: true` for the reply itself without the quoted chain (cheaper than include_body for long reply threads); it can be combined with include_body.",
+    "",
     'Default kinds is ["message"] — the original response shape (hits carry `message` directly). Pass kinds: ["transcript"] or ["message", "transcript"] to also search meeting transcripts (requires --transcripts-enable for the account); each hit then carries a `kind` field plus either `message` or `segment`. `sender_email`/`sender_name`/`after`/`before`/`include_body` are message-only filters — transcript hits only use `query`, and a transcript-kind search with no query text returns zero transcript hits rather than an error.',
     "",
     'Owner / recipient filters (message-only): `by_owner: true` returns only messages the account owner sent, `by_owner: false` only messages known not to be from the owner (unknown never matches either). `recipient_email` matches any To / Cc / Bcc address exactly (case-insensitive, Outlook only). Example "what did I send to X after T": {by_owner: true, recipient_email: "x@example.com", after: "<iso>"}.',
@@ -142,6 +153,8 @@ export const SEARCH_TOOL = {
     "",
     MAIL_STATE_FIELDS_DESCRIPTION,
     "Outlook mail that left the synced folders is not searched unless `include_removed: true`.",
+    "",
+    NEW_PART_FIELDS_DESCRIPTION,
   ].join("\n"),
   inputSchema: {
     type: "object",
@@ -202,6 +215,11 @@ export const SEARCH_TOOL = {
         type: "boolean",
         description:
           "If true, project the plain-text body of each hit (head-truncated per message; later hits may be omitted if the per-call budget is exhausted). Default false.",
+      },
+      include_new_part: {
+        type: "boolean",
+        description:
+          "If true, add `newPart` (only what the sender wrote: no quoted earlier mails, no recognised signature) and `newPartStatus` to each Outlook message. Independent of include_body; shares its per-call budget. Default false.",
       },
       include_muted: {
         type: "boolean",
@@ -293,6 +311,12 @@ export async function handleSearch(
     throw new InvalidParamsError("include_body must be a boolean");
   }
   if (
+    params.include_new_part !== undefined &&
+    typeof params.include_new_part !== "boolean"
+  ) {
+    throw new InvalidParamsError("include_new_part must be a boolean");
+  }
+  if (
     params.include_muted !== undefined &&
     typeof params.include_muted !== "boolean"
   ) {
@@ -309,12 +333,14 @@ export async function handleSearch(
   const kinds = normalizeKinds(params.kinds);
   const includeMuted = params.include_muted === true;
   const includeBody = params.include_body === true;
+  const includeNewPart = params.include_new_part === true;
   const storeQuery = queryProvided ? (query as string) : "";
 
   if (kinds.length === 1 && kinds[0] === "message") {
     const messages = await searchMessagesProjected(store, storeQuery, limit, {
       includeMuted,
       includeBody,
+      includeNewPart,
       excludeSystemEvents,
       includeRemoved,
       ...(byOwner !== undefined && { byOwner }),
@@ -346,6 +372,7 @@ export async function handleSearch(
     const messages = await searchMessagesProjected(store, storeQuery, limit, {
       includeMuted,
       includeBody,
+      includeNewPart,
       excludeSystemEvents,
       includeRemoved,
       ...(byOwner !== undefined && { byOwner }),
@@ -404,6 +431,7 @@ function mutedHint(includeMuted: boolean, mutedCount: number): string | undefine
 interface SearchMessagesProjectedOptions {
   readonly includeMuted: boolean;
   readonly includeBody: boolean;
+  readonly includeNewPart: boolean;
   readonly excludeSystemEvents: boolean;
   readonly includeRemoved: boolean;
   readonly byOwner?: boolean;
@@ -443,23 +471,29 @@ async function searchMessagesProjected(
   );
   let remaining = MAX_TOTAL_BODY_CHARS;
   let exhausted = false;
-  const projected = hits.map((h) => {
+  const projected = hits.map((h): ProjectedSearchHit => {
     const base = projectCore(h, teamsCtx);
-    if (!opts.includeBody) return base;
-    const bp = projectBody(h.message, remaining);
-    if (bp.body === undefined) {
-      if (plainText(h.message) !== undefined) exhausted = true;
-      return base;
+    let message: ProjectedSearchMessage = base.message;
+    if (opts.includeBody) {
+      const bp = projectBody(h.message, remaining);
+      if (bp.body === undefined) {
+        if (plainText(h.message) !== undefined) exhausted = true;
+      } else {
+        remaining -= bp.consumed;
+        message = {
+          ...message,
+          body: bp.body,
+          ...(bp.bodyTruncated && { bodyTruncated: bp.bodyTruncated }),
+        };
+      }
     }
-    remaining -= bp.consumed;
-    return {
-      ...base,
-      message: {
-        ...base.message,
-        body: bp.body,
-        ...(bp.bodyTruncated && { bodyTruncated: bp.bodyTruncated }),
-      },
-    };
+    if (opts.includeNewPart) {
+      const np = projectNewPart(h.message, remaining);
+      if (np.skipped) exhausted = true;
+      remaining -= np.consumed;
+      message = { ...message, ...np.fields };
+    }
+    return message === base.message ? base : { ...base, message };
   });
   return { hits: projected, mutedCount, exhausted };
 }
