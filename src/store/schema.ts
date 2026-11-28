@@ -1,7 +1,7 @@
 import type { Database } from "better-sqlite3";
 import { hashToken } from "../auth/oauth/token-hash.js";
 
-export const CURRENT_SCHEMA_VERSION = 21;
+export const CURRENT_SCHEMA_VERSION = 22;
 
 const MIGRATION_1 = `
 CREATE TABLE IF NOT EXISTS messages (
@@ -498,6 +498,115 @@ function migrateV21(db: Database): void {
   db.exec("ALTER TABLE sync_state ADD COLUMN window_start_at INTEGER");
 }
 
+// v22 (Jarvis facts, plan A): recipients and sender identity.
+// - messages.recipients_json: {"to":[{name?,email}],"cc":[...],"bcc":[...]}
+//   for Outlook rows with a full Graph payload; NULL = unknown.
+// - messages.sender_id / sender_type: Teams sender identity ("user" =
+//   from.user.id, "application" = from.application.id, "system" = the row
+//   has eventDetail). NULL = unknown / not Teams.
+// - messages.sent_by_owner: tri-state owner flag (NULL unknown, 0, 1).
+//   from_me is kept equal to (sent_by_owner = 1).
+// - accounts.owner_object_id: the owner's Entra object id, written at Teams
+//   sync time from MSAL homeAccountId (not in the db yet, so no backfill).
+// - messages_au narrowed to the three FTS columns so that bulk updates of
+//   non-indexed columns (this backfill, the per-sync owner repair) do not
+//   rewrite the FTS index.
+// Every step is guarded / IS NULL-scoped: this is the latest migration, so
+// the "rewind user_version and re-apply" tests run it twice.
+const RECIPIENT_LIST_SQL = (path: string): string => `json((
+  SELECT coalesce(json_group_array(
+    CASE WHEN coalesce(json_extract(j.value, '$.emailAddress.name'), '') = ''
+      THEN json_object('email', json_extract(j.value, '$.emailAddress.address'))
+      ELSE json_object(
+        'name', json_extract(j.value, '$.emailAddress.name'),
+        'email', json_extract(j.value, '$.emailAddress.address'))
+    END), '[]')
+  FROM json_each(messages.raw_json, '${path}') j
+  WHERE json_extract(j.value, '$.emailAddress.address') IS NOT NULL
+))`;
+
+const MIGRATION_22_NARROW_FTS_TRIGGER = `
+DROP TRIGGER IF EXISTS messages_au;
+CREATE TRIGGER messages_au AFTER UPDATE OF body, thread_name, sender_name ON messages BEGIN
+  INSERT INTO messages_fts(messages_fts, rowid, body, thread_name, sender_name)
+  VALUES ('delete', old.rowid, old.body, old.thread_name, old.sender_name);
+  INSERT INTO messages_fts(rowid, body, thread_name, sender_name)
+  VALUES (new.rowid, new.body, new.thread_name, new.sender_name);
+END;
+`;
+
+const MIGRATION_22_BACKFILL = `
+UPDATE messages SET recipients_json = json_object(
+  'to', ${RECIPIENT_LIST_SQL("$.toRecipients")},
+  'cc', ${RECIPIENT_LIST_SQL("$.ccRecipients")},
+  'bcc', ${RECIPIENT_LIST_SQL("$.bccRecipients")}
+)
+WHERE source = 'outlook'
+  AND recipients_json IS NULL
+  AND (CASE WHEN json_valid(raw_json)
+         THEN json_type(raw_json, '$.toRecipients') END) = 'array';
+
+UPDATE messages SET sent_by_owner = CASE
+    WHEN from_me = 1 THEN 1
+    WHEN sender_email IS NOT NULL THEN lower(sender_email) = lower(account)
+  END
+WHERE source = 'outlook' AND sent_by_owner IS NULL;
+
+UPDATE messages SET
+  sender_type = CASE
+    WHEN json_type(raw_json, '$.eventDetail') = 'object' THEN 'system'
+    WHEN json_extract(raw_json, '$.from.user.id') IS NOT NULL THEN 'user'
+    WHEN json_type(raw_json, '$.from.application') = 'object' THEN 'application'
+  END,
+  sender_id = CASE
+    WHEN json_type(raw_json, '$.eventDetail') = 'object' THEN NULL
+    ELSE coalesce(json_extract(raw_json, '$.from.user.id'),
+                  json_extract(raw_json, '$.from.application.id'))
+  END
+WHERE source IN ('teams', 'teams-channel')
+  AND sender_type IS NULL
+  AND json_valid(raw_json);
+
+UPDATE messages SET sent_by_owner = 0
+WHERE source IN ('teams', 'teams-channel')
+  AND sender_type IN ('application', 'system')
+  AND sent_by_owner IS NULL;
+
+UPDATE messages SET sender_name = json_extract(raw_json, '$.from.application.displayName')
+WHERE source IN ('teams', 'teams-channel')
+  AND sender_type = 'application'
+  AND coalesce(sender_name, '') = ''
+  AND coalesce(json_extract(raw_json, '$.from.application.displayName'), '') <> '';
+
+UPDATE messages SET from_me = 1 WHERE sent_by_owner = 1 AND from_me = 0;
+`;
+
+function migrateV22(db: Database): void {
+  const msgCols = db.prepare("PRAGMA table_info(messages)").all() as {
+    name: string;
+  }[];
+  // Empty = table absent (partial test fixtures that start above v1).
+  if (msgCols.length > 0) {
+    const has = (n: string): boolean => msgCols.some((c) => c.name === n);
+    if (!has("sender_id")) db.exec("ALTER TABLE messages ADD COLUMN sender_id TEXT");
+    if (!has("sender_type")) db.exec("ALTER TABLE messages ADD COLUMN sender_type TEXT");
+    if (!has("sent_by_owner")) db.exec("ALTER TABLE messages ADD COLUMN sent_by_owner INTEGER");
+    if (!has("recipients_json")) db.exec("ALTER TABLE messages ADD COLUMN recipients_json TEXT");
+    const hasFts = db
+      .prepare("SELECT 1 FROM sqlite_master WHERE name = 'messages_fts'")
+      .get();
+    // Partial fixtures without the FTS table keep whatever trigger they have.
+    if (hasFts !== undefined) db.exec(MIGRATION_22_NARROW_FTS_TRIGGER);
+    db.exec(MIGRATION_22_BACKFILL);
+  }
+  const accCols = db.prepare("PRAGMA table_info(accounts)").all() as {
+    name: string;
+  }[];
+  if (accCols.length > 0 && !accCols.some((c) => c.name === "owner_object_id")) {
+    db.exec("ALTER TABLE accounts ADD COLUMN owner_object_id TEXT");
+  }
+}
+
 export function applyMigrations(db: Database): void {
   const current = (
     db.prepare("PRAGMA user_version").get() as { user_version: number }
@@ -568,6 +677,9 @@ export function applyMigrations(db: Database): void {
     }
     if (current < 21) {
       migrateV21(db);
+    }
+    if (current < 22) {
+      migrateV22(db);
     }
     db.exec(`PRAGMA user_version = ${CURRENT_SCHEMA_VERSION}`);
   });

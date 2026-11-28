@@ -24,7 +24,7 @@ describe("schema / applyMigrations", () => {
     expect(userVersion(db)).toBe(0);
     applyMigrations(db);
     expect(userVersion(db)).toBe(CURRENT_SCHEMA_VERSION);
-    expect(CURRENT_SCHEMA_VERSION).toBe(21);
+    expect(CURRENT_SCHEMA_VERSION).toBe(22);
   });
 
   it("creates all four tables and expected indices", () => {
@@ -1080,7 +1080,7 @@ describe("schema / teams_channel_subscriptions tenant_id (migration 15)", () => 
     applyMigrations(db);
 
     expect(userVersion(db)).toBe(CURRENT_SCHEMA_VERSION);
-    expect(CURRENT_SCHEMA_VERSION).toBe(21);
+    expect(CURRENT_SCHEMA_VERSION).toBe(22);
     expect(hasColumn(db, "teams_channel_subscriptions", "tenant_id")).toBe(
       true,
     );
@@ -1653,5 +1653,272 @@ describe("schema / calendar window baseline (migration 21)", () => {
     expect(
       syncStateColumns(db).filter((c) => c.name === "window_start_at"),
     ).toHaveLength(1);
+  });
+});
+
+describe("schema / recipients + sender identity (migration 22)", () => {
+  const OWNER = "00000000-0000-0000-0000-00000000000a";
+  const OTHER = "00000000-0000-0000-0000-00000000000b";
+  const APP = "00000000-0000-0000-0000-0000000000ac";
+
+  // Rebuild messages / accounts in their v21 shape (no new columns, full
+  // AFTER UPDATE FTS trigger). Not ALTER TABLE DROP COLUMN: see migration 20.
+  const seedV21 = (db: Database.Database): void => {
+    applyMigrations(db);
+    db.exec(`
+      PRAGMA user_version = 21;
+      DROP TRIGGER messages_ai;
+      DROP TRIGGER messages_ad;
+      DROP TRIGGER messages_au;
+      DROP TABLE messages_fts;
+      DROP TABLE messages;
+      CREATE TABLE messages (
+        id TEXT PRIMARY KEY,
+        source TEXT NOT NULL,
+        account TEXT NOT NULL,
+        native_id TEXT NOT NULL,
+        thread_id TEXT,
+        thread_name TEXT,
+        sender_name TEXT,
+        sender_email TEXT,
+        sent_at INTEGER NOT NULL,
+        imported_at INTEGER NOT NULL,
+        is_read INTEGER,
+        body TEXT,
+        body_html TEXT,
+        raw_json TEXT,
+        chat_type TEXT,
+        reply_to_id TEXT,
+        mentions_json TEXT,
+        from_me INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE VIRTUAL TABLE messages_fts USING fts5(
+        body, thread_name, sender_name,
+        content='messages', content_rowid='rowid',
+        tokenize='unicode61 remove_diacritics 2'
+      );
+      CREATE TRIGGER messages_ai AFTER INSERT ON messages BEGIN
+        INSERT INTO messages_fts(rowid, body, thread_name, sender_name)
+        VALUES (new.rowid, new.body, new.thread_name, new.sender_name);
+      END;
+      CREATE TRIGGER messages_ad AFTER DELETE ON messages BEGIN
+        INSERT INTO messages_fts(messages_fts, rowid, body, thread_name, sender_name)
+        VALUES ('delete', old.rowid, old.body, old.thread_name, old.sender_name);
+      END;
+      CREATE TRIGGER messages_au AFTER UPDATE ON messages BEGIN
+        INSERT INTO messages_fts(messages_fts, rowid, body, thread_name, sender_name)
+        VALUES ('delete', old.rowid, old.body, old.thread_name, old.sender_name);
+        INSERT INTO messages_fts(rowid, body, thread_name, sender_name)
+        VALUES (new.rowid, new.body, new.thread_name, new.sender_name);
+      END;
+      DROP TABLE accounts;
+      CREATE TABLE accounts (
+        username TEXT PRIMARY KEY,
+        display_name TEXT,
+        tenant_id TEXT,
+        added_at INTEGER NOT NULL
+      );
+    `);
+  };
+
+  const insert = (
+    db: Database.Database,
+    row: {
+      id: string;
+      source: string;
+      raw: unknown;
+      senderEmail?: string | null;
+      senderName?: string | null;
+      fromMe?: number;
+      body?: string | null;
+    },
+  ): void => {
+    db.prepare(
+      `INSERT INTO messages (id, source, account, native_id, sender_email, sender_name,
+         sent_at, imported_at, body, raw_json, from_me)
+       VALUES (?, ?, 'a@example.test', ?, ?, ?, 1, 1, ?, ?, ?)`,
+    ).run(
+      row.id,
+      row.source,
+      row.id,
+      row.senderEmail ?? null,
+      row.senderName ?? null,
+      row.body ?? null,
+      typeof row.raw === "string" ? row.raw : JSON.stringify(row.raw),
+      row.fromMe ?? 0,
+    );
+  };
+
+  type Row = {
+    sender_id: string | null;
+    sender_type: string | null;
+    sent_by_owner: number | null;
+    recipients_json: string | null;
+    sender_name: string | null;
+    from_me: number;
+  };
+  const get = (db: Database.Database, id: string): Row =>
+    db
+      .prepare(
+        "SELECT sender_id, sender_type, sent_by_owner, recipients_json, sender_name, from_me FROM messages WHERE id = ?",
+      )
+      .get(id) as Row;
+
+  const columns = (db: Database.Database, table: string) =>
+    db.prepare(`PRAGMA table_info(${table})`).all() as {
+      name: string;
+      notnull: number;
+    }[];
+
+  it("migration 22 adds sender_id, sender_type, sent_by_owner, recipients_json and is re-runnable", () => {
+    const db = new Database(":memory:");
+    seedV21(db);
+    applyMigrations(db);
+    expect(userVersion(db)).toBe(22);
+    const cols = columns(db, "messages");
+    for (const name of ["sender_id", "sender_type", "sent_by_owner", "recipients_json"]) {
+      expect(cols.find((c) => c.name === name)?.notnull).toBe(0);
+    }
+    db.exec("PRAGMA user_version = 21");
+    applyMigrations(db);
+    expect(columns(db, "messages").filter((c) => c.name === "sender_id")).toHaveLength(1);
+  });
+
+  it("migration 22 adds accounts.owner_object_id (NULL) and is re-runnable", () => {
+    const db = new Database(":memory:");
+    seedV21(db);
+    db.prepare(
+      "INSERT INTO accounts (username, display_name, tenant_id, added_at) VALUES ('a@example.test', NULL, 't', 1)",
+    ).run();
+    applyMigrations(db);
+    expect(columns(db, "accounts").find((c) => c.name === "owner_object_id")?.notnull).toBe(0);
+    expect(
+      db.prepare("SELECT owner_object_id FROM accounts").get(),
+    ).toEqual({ owner_object_id: null });
+    db.exec("PRAGMA user_version = 21");
+    applyMigrations(db);
+    expect(columns(db, "accounts").filter((c) => c.name === "owner_object_id")).toHaveLength(1);
+  });
+
+  it("migration 22 backfills recipients_json from raw_json toRecipients/cc/bcc; empty to stays []", () => {
+    const db = new Database(":memory:");
+    seedV21(db);
+    insert(db, {
+      id: "o1",
+      source: "outlook",
+      senderEmail: "alice@example.test",
+      raw: {
+        toRecipients: [
+          { emailAddress: { name: "Bob Example", address: "bob@example.test" } },
+          { emailAddress: { name: "", address: "carol@example.test" } },
+        ],
+        ccRecipients: [{ emailAddress: { name: "Dan Example", address: "dan@example.test" } }],
+        bccRecipients: [{ emailAddress: { address: "erin@example.test" } }],
+      },
+    });
+    insert(db, {
+      id: "o2",
+      source: "outlook",
+      senderEmail: "alice@example.test",
+      raw: { toRecipients: [] },
+    });
+    applyMigrations(db);
+    expect(JSON.parse(get(db, "o1").recipients_json!)).toEqual({
+      to: [
+        { name: "Bob Example", email: "bob@example.test" },
+        { email: "carol@example.test" },
+      ],
+      cc: [{ name: "Dan Example", email: "dan@example.test" }],
+      bcc: [{ email: "erin@example.test" }],
+    });
+    expect(JSON.parse(get(db, "o2").recipients_json!)).toEqual({ to: [], cc: [], bcc: [] });
+  });
+
+  it("migration 22 leaves recipients_json NULL for minimal-delta or invalid raw_json", () => {
+    const db = new Database(":memory:");
+    seedV21(db);
+    insert(db, {
+      id: "o3",
+      source: "outlook",
+      raw: { "@odata.type": "#microsoft.graph.message", id: "x", parentFolderId: "f", isRead: true },
+    });
+    insert(db, { id: "o4", source: "outlook", raw: "not json" });
+    applyMigrations(db);
+    expect(get(db, "o3").recipients_json).toBeNull();
+    expect(get(db, "o4").recipients_json).toBeNull();
+  });
+
+  it("migration 22 sets sent_by_owner for outlook from from_me and sender==account; NULL when no sender", () => {
+    const db = new Database(":memory:");
+    seedV21(db);
+    insert(db, { id: "sent", source: "outlook", fromMe: 1, senderEmail: "alias@example.test", raw: {} });
+    insert(db, { id: "self", source: "outlook", senderEmail: "A@Example.Test", raw: {} });
+    insert(db, { id: "other", source: "outlook", senderEmail: "alice@example.test", raw: {} });
+    insert(db, { id: "nosender", source: "outlook", raw: {} });
+    applyMigrations(db);
+    expect(get(db, "sent")).toMatchObject({ sent_by_owner: 1, from_me: 1 });
+    expect(get(db, "self")).toMatchObject({ sent_by_owner: 1, from_me: 1 });
+    expect(get(db, "other")).toMatchObject({ sent_by_owner: 0, from_me: 0 });
+    expect(get(db, "nosender")).toMatchObject({ sent_by_owner: null, from_me: 0 });
+  });
+
+  it("migration 22 classifies teams rows user/application and fills app senderName", () => {
+    const db = new Database(":memory:");
+    seedV21(db);
+    insert(db, {
+      id: "u1",
+      source: "teams",
+      senderName: "Bob Example",
+      raw: { from: { user: { id: OTHER, displayName: "Bob Example" } } },
+    });
+    insert(db, {
+      id: "app1",
+      source: "teams-channel",
+      raw: { from: { application: { id: APP, displayName: "Build Bot" } } },
+    });
+    applyMigrations(db);
+    // Teams user rows wait for the first sync to learn the owner id.
+    expect(get(db, "u1")).toMatchObject({ sender_type: "user", sender_id: OTHER, sent_by_owner: null });
+    expect(get(db, "app1")).toMatchObject({
+      sender_type: "application",
+      sender_id: APP,
+      sent_by_owner: 0,
+      sender_name: "Build Bot",
+    });
+    const hits = db
+      .prepare("SELECT rowid FROM messages_fts WHERE messages_fts MATCH 'Build'")
+      .all();
+    expect(hits).toHaveLength(1);
+    void OWNER;
+  });
+
+  it("migration 22 sets sender_type system only when eventDetail is present; from null without eventDetail leaves sender_type and sent_by_owner NULL", () => {
+    const db = new Database(":memory:");
+    seedV21(db);
+    insert(db, {
+      id: "sys",
+      source: "teams",
+      raw: { from: null, eventDetail: { "@odata.type": "#microsoft.graph.callEndedEventMessageDetail" } },
+    });
+    insert(db, { id: "deleted", source: "teams", raw: { from: null, eventDetail: null } });
+    applyMigrations(db);
+    expect(get(db, "sys")).toMatchObject({ sender_type: "system", sender_id: null, sent_by_owner: 0 });
+    expect(get(db, "deleted")).toMatchObject({ sender_type: null, sender_id: null, sent_by_owner: null });
+  });
+
+  it("migration 22 narrows messages_au: updating sent_by_owner does not re-index, updating body still does", () => {
+    const db = new Database(":memory:");
+    seedV21(db);
+    applyMigrations(db);
+    const sql = (
+      db.prepare("SELECT sql FROM sqlite_master WHERE type='trigger' AND name='messages_au'").get() as {
+        sql: string;
+      }
+    ).sql;
+    expect(sql).toMatch(/AFTER UPDATE OF body, thread_name, sender_name ON messages/);
+    insert(db, { id: "f1", source: "outlook", body: "alpha", raw: {} });
+    db.prepare("UPDATE messages SET body = 'bravo' WHERE id = 'f1'").run();
+    expect(db.prepare("SELECT rowid FROM messages_fts WHERE messages_fts MATCH 'bravo'").all()).toHaveLength(1);
+    expect(db.prepare("SELECT rowid FROM messages_fts WHERE messages_fts MATCH 'alpha'").all()).toHaveLength(0);
   });
 });
