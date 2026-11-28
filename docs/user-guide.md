@@ -275,7 +275,8 @@ subject links the two.
 Each related thread lists `reasons` (today only `same_subject`: equal
 subject after stripping RE/FW/AW/Antw prefixes, same account, within
 `window_days`, default 60), `nearestMessageId` (feed it to `get_thread`
-with `around_message_id`), and, when Outlook's conversationIndex is
+with `around_message_id`), `byOwnerCount` (how many stored messages in
+that thread you sent; absent = none), and, when Outlook's conversationIndex is
 stored, `conversationStartedAt` plus `conversationStartMissing: true`
 when the mail that started that conversation is not in the lake. Not
 filtered by steering.

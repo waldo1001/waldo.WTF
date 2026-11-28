@@ -2016,6 +2016,29 @@ describe("schema / thread navigation (subject_key + thread index)", () => {
     ]);
   });
 
+  it("the subject_key backfill does not rewrite the FTS index (relies on A's narrowed messages_au)", () => {
+    const db = new Database(":memory:");
+    applyMigrations(db);
+    for (const id of ["o1", "o2", "o3"]) {
+      insertRaw(db, id, "outlook", `conv-${id}`, "RE: Quarterly planning review");
+    }
+    db.exec(`PRAGMA user_version = ${V - 1}`);
+    const totalChanges = () =>
+      (db.prepare("SELECT total_changes() AS n").get() as { n: number }).n;
+    const before = totalChanges();
+
+    applyMigrations(db);
+
+    // One change per backfilled row; a firing messages_au would add FTS
+    // delete + insert writes for each of them.
+    expect(totalChanges() - before).toBe(3);
+    expect(
+      db
+        .prepare("SELECT count(*) AS n FROM messages_fts WHERE messages_fts MATCH 'quarterly'")
+        .get(),
+    ).toEqual({ n: 3 });
+  });
+
   it("the thread window query uses idx_messages_thread_sent", () => {
     const db = new Database(":memory:");
     applyMigrations(db);

@@ -568,6 +568,7 @@ export class InMemoryMessageStore implements MessageStore {
         newestSentAt: rows[rows.length - 1]!.sentAt,
         nearestMessageId: nearest.id,
         nearestSentAt: nearest.sentAt,
+        byOwnerCount: rows.filter((m) => m.byOwner === true).length,
         ...(conversationIndex !== undefined && { conversationIndex }),
       });
     }

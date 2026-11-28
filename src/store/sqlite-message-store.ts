@@ -944,6 +944,7 @@ export class SqliteMessageStore implements MessageStore {
                COUNT(*) OVER w AS n,
                MIN(m.sent_at) OVER w AS oldest,
                MAX(m.sent_at) OVER w AS newest,
+               SUM(CASE WHEN m.sent_by_owner = 1 THEN 1 ELSE 0 END) OVER w AS owner_n,
                ROW_NUMBER() OVER (
                  PARTITION BY m.thread_id
                  ORDER BY ABS(m.sent_at - @at), m.id
@@ -976,6 +977,7 @@ export class SqliteMessageStore implements MessageStore {
       n: number;
       oldest: number;
       newest: number;
+      owner_n: number;
     }[];
     return rows.map((r) => {
       const conversationIndex = conversationIndexFromRawJson(r.raw_json);
@@ -989,6 +991,7 @@ export class SqliteMessageStore implements MessageStore {
         newestSentAt: new Date(r.newest),
         nearestMessageId: r.id,
         nearestSentAt: new Date(r.sent_at),
+        byOwnerCount: r.owner_n,
         ...(conversationIndex !== undefined && { conversationIndex }),
       };
     });

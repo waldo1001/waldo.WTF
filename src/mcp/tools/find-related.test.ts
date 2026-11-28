@@ -52,6 +52,7 @@ const ownerReply = () =>
     threadId: "conv-B",
     threadName: "Re: Urgent - reminder invoice batch",
     fromMe: true,
+    byOwner: true,
     sentAt: day(12),
     rawJson: JSON.stringify({ conversationIndex: syntheticConversationIndex(day(9), 1, 0x0b) }),
   });
@@ -76,6 +77,7 @@ describe("FIND_RELATED_TOOL descriptor", () => {
     expect(d).toMatch(/steering/i);
     expect(d).toMatch(/conversationStartMissing/);
     expect(d).toMatch(/unknown/i);
+    expect(d).toMatch(/byOwnerCount/);
   });
 });
 
@@ -102,6 +104,7 @@ describe("handleFindRelated", () => {
           oldestSentAt: day(12).toISOString(),
           newestSentAt: day(12).toISOString(),
           nearestMessageId: `outlook:${ACC}:reply-1`,
+          byOwnerCount: 1,
           reasons: ["same_subject"],
           conversationStartedAt: rootIso(day(9)),
           conversationStartMissing: true,
@@ -176,6 +179,12 @@ describe("handleFindRelated", () => {
     const call = s.calls.find((c) => c.method === "findRelatedThreads");
     expect(call?.method === "findRelatedThreads" && call.opts.limit).toBe(20);
     expect(call?.method === "findRelatedThreads" && call.opts.from).toEqual(day(-60));
+  });
+
+  it("omits byOwnerCount when no stored row of the thread is by the owner", async () => {
+    const r = await handleFindRelated(store(), clock, { message_id: `outlook:${ACC}:reply-1` });
+    expect(r.threads[0]!.threadId).toBe("conv-A");
+    expect("byOwnerCount" in r.threads[0]!).toBe(false);
   });
 
   it("reasons only ever contain same_subject (counterpart and reply_header are reserved)", async () => {

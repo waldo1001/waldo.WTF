@@ -269,6 +269,8 @@ export interface RelatedThreadCandidate {
   readonly newestSentAt: Date;
   readonly nearestMessageId: string;
   readonly nearestSentAt: Date;
+  // Stored rows of the thread with sent_by_owner = 1 (item A's owner flag).
+  readonly byOwnerCount: number;
   // Raw Outlook conversationIndex of the nearest row, when its raw_json has one.
   readonly conversationIndex?: string;
 }

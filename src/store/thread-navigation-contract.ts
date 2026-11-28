@@ -329,6 +329,7 @@ export function runThreadNavigationContract(
             newestSentAt: new Date(anchorAt.getTime() + 2 * DAY),
             nearestMessageId: "outlook:a@example.test:r1",
             nearestSentAt: new Date(anchorAt.getTime() + 2 * DAY),
+            byOwnerCount: 0,
             conversationIndex: "AQID",
           },
         ]);
@@ -371,6 +372,20 @@ export function runThreadNavigationContract(
         expect(all.map((r) => r.threadId)).toEqual(["conv-1", "conv-2", "conv-3"]);
         const two = await store.findRelatedThreads({ ...base, limit: 2 });
         expect(two.map((r) => r.threadId)).toEqual(["conv-1", "conv-2"]);
+      });
+
+      it("counts rows by the owner (sent_by_owner = 1) per thread", async () => {
+        const store = await related([
+          mail("o1", { threadId: "conv-O", threadName: "RE: Quarterly planning review", sentAt: anchorAt, byOwner: true }),
+          mail("o2", { threadId: "conv-O", threadName: "RE: Quarterly planning review", sentAt: new Date(anchorAt.getTime() + DAY), byOwner: false }),
+          mail("o3", { threadId: "conv-O", threadName: "RE: Quarterly planning review", sentAt: new Date(anchorAt.getTime() + 2 * DAY), fromMe: true }),
+          mail("u1", { threadId: "conv-U", threadName: "FW: Quarterly planning review", sentAt: new Date(anchorAt.getTime() + 3 * DAY) }),
+        ]);
+        const out = await store.findRelatedThreads(base);
+        expect(out.map((r) => [r.threadId, r.byOwnerCount])).toEqual([
+          ["conv-O", 2],
+          ["conv-U", 0],
+        ]);
       });
 
       it("omits conversationIndex when raw_json has none or is not JSON", async () => {

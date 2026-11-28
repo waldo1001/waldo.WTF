@@ -57,6 +57,7 @@ export interface RelatedThread {
   readonly oldestSentAt: string;
   readonly newestSentAt: string;
   readonly nearestMessageId: string;
+  readonly byOwnerCount?: number;
   readonly reasons: readonly RelatedReason[];
   readonly conversationStartedAt?: string;
   readonly conversationStartMissing?: true;
@@ -77,7 +78,7 @@ export const FIND_RELATED_TOOL = {
     "",
     "Each thread carries `reasons`, why it counts as related. Currently only `same_subject` (subject equal after stripping RE/FW/AW/Antw/... prefixes, within `window_days` of the anchor, same account). Reserved values that may appear later: `counterpart`, `reply_header`. Related is a hint with a reason, not proof: recurring automated subjects can match unrelated mails. Topic matches (same words, different subject) are not related threads; use `search` for those.",
     "",
-    "`conversationStartedAt` is decoded from Outlook's conversationIndex (when the conversation began, even if that mail is not stored); absent = unknown. `conversationStartMissing: true` = the mail that started that conversation is not in the lake (other folder, moved, deleted); absent = the start is stored, or unknown when `conversationStartedAt` is also absent. `threadMessageCount` / `messageCount` count stored rows only.",
+    "`conversationStartedAt` is decoded from Outlook's conversationIndex (when the conversation began, even if that mail is not stored); absent = unknown. `conversationStartMissing: true` = the mail that started that conversation is not in the lake (other folder, moved, deleted); absent = the start is stored, or unknown when `conversationStartedAt` is also absent. `threadMessageCount` / `messageCount` count stored rows only; `byOwnerCount` is how many of them the owner sent (absent = none known to be by the owner).",
     "",
     "Not filtered by steering (navigation from a known message, like get_thread).",
   ].join("\n"),
@@ -186,6 +187,7 @@ function projectThread(c: RelatedThreadCandidate): RelatedThread {
     oldestSentAt: c.oldestSentAt.toISOString(),
     newestSentAt: c.newestSentAt.toISOString(),
     nearestMessageId: c.nearestMessageId,
+    ...(c.byOwnerCount > 0 && { byOwnerCount: c.byOwnerCount }),
     reasons: ["same_subject"],
     ...conversationStart(info, c.oldestSentAt),
   };
