@@ -117,6 +117,23 @@ describe("mail-state fields on Outlook messages (search, get_thread, get_recent_
   });
 });
 
+describe("locationChangedAt is only emitted on removed mail and only when known", () => {
+  it("a live row never carries it; a removed row without the time carries only location", async () => {
+    const live = mail("live", { locationChangedAt: new Date("2026-04-13T11:00:00Z") });
+    const { locationChangedAt: _drop, ...noTime } = tomb("gone");
+    const msgs = await threadMsgs(storeWith([live, noTime]));
+    expect(msgs[0]).not.toHaveProperty("locationChangedAt");
+    expect(msgs[1]).toMatchObject({ location: "archive" });
+    expect(msgs[1]).not.toHaveProperty("locationChangedAt");
+  });
+
+  it("names the parameter in the validation error", async () => {
+    await expect(
+      handleSearch(storeWith([]), clock, { query: "x", include_removed: "yes" as unknown as boolean }),
+    ).rejects.toThrow("include_removed must be a boolean");
+  });
+});
+
 describe("tombstones: defaults and include_removed", () => {
   const store = () => storeWith([mail("live"), tomb("gone"), teams()]);
 

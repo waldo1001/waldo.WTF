@@ -133,9 +133,11 @@ export function runMailStateContract(
       });
     });
 
-    it("patchMessageState with a flag only leaves isRead as it was", async () => {
+    it("patchMessageState with a flag only leaves isRead, importance and categories as they were", async () => {
       const { store } = await factory();
-      await store.upsertMessages([mail("m1", { isRead: true })]);
+      await store.upsertMessages([
+        mail("m1", { isRead: true, importance: "high", categories: ["Keep"] }),
+      ]);
       await store.patchMessageState(`outlook:${ACC}:m1`, {
         flagStatus: "complete",
         rawJsonPatch: JSON.stringify({ flag: { flagStatus: "complete" } }),
@@ -144,6 +146,22 @@ export function runMailStateContract(
       expect(await store.getMessage(`outlook:${ACC}:m1`)).toMatchObject({
         isRead: true,
         flagStatus: "complete",
+        importance: "high",
+        categories: ["Keep"],
+      });
+    });
+
+    it("patchMessageState with categories only replaces them and keeps importance", async () => {
+      const { store } = await factory();
+      await store.upsertMessages([mail("m1", { importance: "low", categories: ["Old"] })]);
+      await store.patchMessageState(`outlook:${ACC}:m1`, {
+        categories: [],
+        rawJsonPatch: JSON.stringify({ categories: [] }),
+        importedAt: at(30),
+      });
+      expect(await store.getMessage(`outlook:${ACC}:m1`)).toMatchObject({
+        importance: "low",
+        categories: [],
       });
     });
 
@@ -177,6 +195,8 @@ export function runMailStateContract(
       expect(m?.senderName).toBeUndefined();
       expect(JSON.parse(m!.rawJson!)).toEqual({ reactions: [] });
       expect(m?.location).toBeUndefined();
+      expect(m?.categories).toBeUndefined();
+      expect(m?.isRead).toBeUndefined();
     });
 
     it("tombstoneMessage keeps plain body, recipients, thread, subject and the slim raw_json; drops body_html and the raw body", async () => {
@@ -261,6 +281,21 @@ export function runMailStateContract(
       expect(await store.getMessage(`outlook:${ACC}:live-dup`)).not.toBeNull();
       expect(await store.getMessage("outlook:b@example.test:other-acc")).not.toBeNull();
       expect(await store.getMessage(`outlook:${ACC}:new`)).not.toBeNull();
+    });
+
+    it("only a live upsert supersedes: upserting another tombstone with the same internetMessageId keeps both", async () => {
+      const { store } = await factory();
+      await store.upsertMessages([mail("t1", { internetMessageId: "<same@example.test>" })]);
+      await store.tombstoneMessage({ id: `outlook:${ACC}:t1`, location: "archive", at: at(5) });
+      await store.upsertMessages([
+        mail("t2", {
+          internetMessageId: "<same@example.test>",
+          location: "archive",
+          locationChangedAt: at(6),
+        }),
+      ]);
+      expect(await store.getMessage(`outlook:${ACC}:t1`)).not.toBeNull();
+      expect(await store.getMessage(`outlook:${ACC}:t2`)).not.toBeNull();
     });
 
     it("searchMessages hides tombstones by default and shows them with includeRemoved; non-Outlook rows always count", async () => {

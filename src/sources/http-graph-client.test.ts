@@ -306,6 +306,47 @@ describe("HttpGraphClient mail-state lookups (Jarvis D)", () => {
     expect(await client.getWellKnownFolderId("archive", "tok")).toBeUndefined();
   });
 
+  it("lookups send GET, redact the token as [redacted], and parse Retry-After like getDelta", async () => {
+    const calls: { method?: string }[] = [];
+    const fetch: FetchLike = async (_url, init) => {
+      calls.push({ method: init?.method });
+      return response({ status: 500, body: "x tok-abc y" });
+    };
+    const err = await new HttpGraphClient({ fetch }).getMessage("m", "tok-abc").catch((e: unknown) => e as Error);
+    expect(calls[0]?.method).toBe("GET");
+    expect(err.message).toBe("graph request failed: HTTP 500: x [redacted] y");
+    const ra = async (h: string) =>
+      new HttpGraphClient({
+        fetch: scriptFetch([response({ status: 429, headers: { "Retry-After": h } })]).fetch,
+      })
+        .getWellKnownFolderId("inbox", "t")
+        .catch((e: unknown) => (e as { retryAfterSeconds: number }).retryAfterSeconds);
+    expect(await ra("0")).toBe(0);
+    expect(await ra("-5")).toBe(60);
+    expect(await ra("soon")).toBe(60);
+  });
+
+  it("a 1xx or 300 status is an error, 299 is not", async () => {
+    const run = (status: number) =>
+      new HttpGraphClient({ fetch: scriptFetch([response({ status, body: "{\"id\":\"f\"}" })]).fetch })
+        .getWellKnownFolderId("inbox", "t");
+    await expect(run(199)).rejects.toThrow("HTTP 199");
+    await expect(run(300)).rejects.toThrow("HTTP 300");
+    expect(await run(299)).toBe("f");
+  });
+
+  it("getDelta keeps an absolute http(s) link as-is but prefixes a relative path containing a URL", async () => {
+    const { fetch, calls } = scriptFetch([
+      response({ status: 200, body: "{\"value\":[]}" }),
+      response({ status: 200, body: "{\"value\":[]}" }),
+    ]);
+    const client = new HttpGraphClient({ fetch, baseUrl: "https://graph.test/v1.0" });
+    await client.getDelta("http://other.test/delta", "t");
+    await client.getDelta("/me/x?next=https://a.test/", "t");
+    expect(calls[0]?.url).toBe("http://other.test/delta");
+    expect(calls[1]?.url).toBe("https://graph.test/v1.0/me/x?next=https://a.test/");
+  });
+
   it("getDelta still throws on 404 (only the lookups treat 404 as absent)", async () => {
     const { fetch } = scriptFetch([response({ status: 404, body: "nf" })]);
     const client = new HttpGraphClient({ fetch });

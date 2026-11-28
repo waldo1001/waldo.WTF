@@ -449,6 +449,18 @@ describe("syncSent mail state (Jarvis D)", () => {
     expect(logs).toEqual(["outlook sync removals: folder=sentItems removed=1 resolved=1 unresolved=0"]);
   });
 
+  it("removal: a hit in the Inbox is another copy (deleted); a hit back in Sent Items deletes the old-id row", async () => {
+    const rm = (id: string) => ({ id, "@removed": { reason: "deleted" } }) as unknown as GraphMessage;
+    const { store } = await run([[full("s1"), full("s2")], [rm("s1"), rm("s2")]], {
+      byInternetMessageId: {
+        "<s1@example.invalid>": [{ id: "i", parentFolderId: "f-in" }],
+        "<s2@example.invalid>": [{ id: "n", parentFolderId: "f-sent" }],
+      },
+    });
+    expect((await store.getMessage(ID("s1")))?.location).toBe("deleted");
+    expect(await store.getMessage(ID("s2"))).toBeNull();
+  });
+
   it("does not run the stub heal (inbox owns it)", async () => {
     const { store } = await run([[full("s1")]]);
     expect(store.calls.some((c) => c.method === "listOutlookStubs")).toBe(false);

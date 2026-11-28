@@ -799,11 +799,13 @@ describe("syncInbox mail state (Jarvis D)", () => {
     });
   });
 
-  it("a later full payload updates the state (kept current)", async () => {
-    const { store } = await run({
+  it("a later full payload updates the state (kept current) and counts as one changed row", async () => {
+    const { store, results } = await run({
       pages: [[full("m1")], [full("m1", { isRead: true, flag: { flagStatus: "complete" } })]],
     });
     expect(await store.getMessage(ID("m1"))).toMatchObject({ isRead: true, flagStatus: "complete" });
+    expect(results[1]).toEqual({ added: 1, removed: 0 });
+    expect(store.calls.some((c) => c.method === "patchMessageState")).toBe(false);
   });
 
   it("a partial {id, parentFolderId, isRead} keeps body, sender, thread, sentAt, recipients, byOwner and sets isRead", async () => {
@@ -894,12 +896,13 @@ describe("syncInbox mail state (Jarvis D)", () => {
   });
 
   it("removal: a hit back in the Inbox (moved out and in) deletes the old-id row; the new id arrives in the delta", async () => {
-    const { store, results } = await run({
+    const { store, results, logs } = await run({
       pages: [[full("m1")], [removed("m1")]],
       graph: { byInternetMessageId: { "<m1@example.invalid>": [{ id: "new", parentFolderId: "f-in" }] } },
     });
     expect(await store.getMessage(ID("m1"))).toBeNull();
     expect(results[1]?.removed).toBe(1);
+    expect(logs).toEqual(["outlook sync removals: folder=inbox removed=1 resolved=1 unresolved=0"]);
   });
 
   it("removal: a lookup error or a row without internetMessageId -> removed, and the tick succeeds", async () => {
@@ -1026,6 +1029,16 @@ describe("syncInbox mail state (Jarvis D)", () => {
       expect((await store.getMessage(ID("s1")))?.location).toBe("inbox");
       expect(await store.listOutlookStubs(account.username, 5)).toHaveLength(1);
       expect(logs).toEqual(["outlook stub heal: healed=0 gone=0 failed=1"]);
+    });
+
+    it("heals without a logger (logging is optional)", async () => {
+      const store = new InMemoryMessageStore({ seed: { messages: [stub("s1")] } });
+      const graph = new FakeGraphClient({
+        steps: [{ kind: "ok", response: okResponse({ value: [], "@odata.deltaLink": "d" }) }],
+        messages: { s1: full("s1") },
+      });
+      await syncInbox({ account, auth: authWithToken(), graph, store, clock: new FakeClock(NOW) });
+      expect((await store.getMessage(ID("s1")))?.body).toBe("hello world");
     });
 
     it("a refetch that still has no full payload counts as failed and stays a stub", async () => {
