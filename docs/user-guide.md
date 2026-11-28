@@ -24,7 +24,7 @@ on in my life?" return a better answer?* If no, don't build it.
 
 Nine tools total. Claude chooses which to call.
 
-### `get_recent_activity(hours, sources?, accounts?, kinds?, to?)`
+### `get_recent_activity(hours, sources?, accounts?, kinds?, to?, exclude_system_events?)`
 
 "What's happened recently — and what's coming up". Default `kinds` is
 `["message", "event"]`: a single chronological `items` feed mixing past
@@ -55,7 +55,7 @@ accounts?"* (`kinds: ["message"]`) or *"Which mails from today am I
 still on the hook for?"* — Claude reads `replied=false` rows to build
 the last answer.
 
-### `search(query?, sender_email?, sender_name?, by_owner?, recipient_email?, after?, before?, limit?, include_body?, kinds?)`
+### `search(query?, sender_email?, sender_name?, by_owner?, recipient_email?, after?, before?, limit?, include_body?, kinds?, exclude_system_events?)`
 
 Full-text search via SQLite FTS5 over `thread_name`, `sender_name`,
 `body`, plus optional structured filters on the stored From header and
@@ -110,7 +110,7 @@ Typical prompts:
 - *"Did I mail Alice about it after Tuesday?"* →
   `by_owner: true`, `recipient_email: "<her address>"`, `after: "<iso>"`.
 
-### `get_thread(thread_id, limit?, include_body?, from_start?, before?, after?, around_time?, around_message_id?)`
+### `get_thread(thread_id, limit?, include_body?, from_start?, before?, after?, around_time?, around_message_id?, exclude_system_events?)`
 
 Pull a conversation given a `thread_id` returned by one of the other
 tools. Used to get back-and-forth context. Resolves by the stored
@@ -186,6 +186,46 @@ message's Graph user id compared with your own object id from the login
 are false. Teams messages synced before 2026-11-28 get their flag on the first
 Teams sync after the upgrade. `get_thread` keeps emitting `fromMe: true` for
 your messages, now also for Teams.
+
+### Teams content: text, attachments, reactions, system events
+
+Since 2026-11-28 Teams and Teams channel messages are readable as plain text.
+`body` (with `include_body: true`) and `snippet` are text, never HTML; this is
+also what full-text `search` indexes. Things that are not text become markers:
+
+| In the message | In the text |
+|---|---|
+| inline image | `[image]` (an image-only message is just `[image]`) |
+| inline video | `[video]` |
+| file | `[file: <name>]` |
+| card (adaptive / connector) | `[card]` |
+| quoted reply | `[quoted message]` |
+| forwarded message | `[forwarded message]` |
+| tab | `[tab: <name>]` |
+| anything else | `[attachment]` |
+| system event | `[system event: <type>]`, e.g. `[system event: callEnded]` |
+
+Additive fields on every message object in `search`, `get_thread` and
+`get_recent_activity` (omitted when absent):
+
+| Field | Shape | Absent means |
+|---|---|---|
+| `attachments` | `[{kind, name?, contentType?}]`, kind `file` / `image` / `card` / `quote` / `forward` / `tab` / `other` | Teams: no attachments and no inline images. Other sources: not reported. |
+| `reactions` | `[{type, name?, userId?, userName?, byOwner?, at}]` | Teams: no reactions. Other sources: not reported. |
+| `systemEvent` | string, e.g. `"callEnded"`, `"membersAdded"`, `"unknown"` | A regular message. Present exactly when `senderType` is `"system"`. |
+
+In a reaction, `type` is the emoji and `name` its label ("Like"). Teams never
+sends the reactor's name, so `userName` comes from that person's own messages
+in the same chat (absent when they never wrote there). `byOwner` is true when
+you reacted, false when someone else did, absent when your owner id is not
+known. A thumbs-up arriving later does not change the message's `sentAt`, so
+`get_recent_activity` will not list it as new; `get_thread` shows it.
+
+`exclude_system_events: true` (on all three tools, default false) leaves the
+system events out before the limit is applied. In `get_thread` the
+`hasMoreBefore` / `hasMoreAfter` flags then refer to regular messages; an
+`around_message_id` that points at a system event is still returned as the
+anchor.
 
 ### `find_events(from?, to?, accounts?, subject_contains?, attendee?, order?, limit?, include_muted?)`
 

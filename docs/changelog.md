@@ -13,6 +13,10 @@ skill.
 
 ## 2026-11-28
 
+- **Teams messages are readable** (Jarvis facts item C): Teams chat and channel messages now get a plain-text `body` with markers (`[image]`, `[video]`, `[file: name]`, `[card]`, `[quoted message]`, `[system event: callEnded]`, ...), so `include_body`, snippets and full-text search work for Teams (before: body NULL on ~96% of recent Teams rows). Plan: [jarvis-C-teams-content.md](plans/jarvis-C-teams-content.md); fields in [user-guide.md](user-guide.md#teams-content-text-attachments-reactions-system-events).
+- **Behaviour change**: `snippet` (and the `include_body` body) is never raw HTML any more; Teams snippets that used to start with `<p>` are plain text now. Field names and shapes are unchanged.
+- New optional fields on `search`, `get_thread`, `get_recent_activity`: `attachments` `[{kind, name?, contentType?}]`, `reactions` `[{type, name?, userId?, userName?, byOwner?, at}]` and `systemEvent`; new optional parameter `exclude_system_events` (default false). Existing keys pinned by tests.
+- New one-shot `--backfill-teams-content` (`--dry-run` supported) recomputes the body of existing Teams rows from `raw_json`; no schema change. Recipe: [teams-content-backfill](migrations/teams-content-backfill.md).
 - **Recipients, owner flag and Teams sender identity** on `search`, `get_thread` and `get_recent_activity` (Jarvis facts item A): additive `toRecipients` / `ccRecipients` / `bccRecipients` (Outlook, 50 per list, `recipientsTruncated`), tri-state `byOwner` (absent = unknown), `senderId` / `senderType` (Teams). Existing keys unchanged and pinned by tests. Plan: [jarvis-A-recipients-owner-identity.md](plans/jarvis-A-recipients-owner-identity.md); fields in [user-guide.md](user-guide.md#recipients-owner-flag-and-sender-identity).
 - `search` gains `by_owner` and `recipient_email` filters ("what did I send to X after T").
 - Teams owner rows are now recognised from the Graph user id versus the owner object id from MSAL (never display names), so `fromMe: true` and `replied` now also work for Teams; Teams bots and connectors get a `senderName`.
