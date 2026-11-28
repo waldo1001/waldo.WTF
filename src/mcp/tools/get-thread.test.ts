@@ -1,5 +1,7 @@
+import Database from "better-sqlite3";
 import { describe, expect, it } from "vitest";
 import { FakeClock } from "../../testing/fake-clock.js";
+import { SqliteMessageStore } from "../../store/sqlite-message-store.js";
 import { InMemoryMessageStore } from "../../testing/in-memory-message-store.js";
 import type { Message } from "../../store/types.js";
 import {
@@ -745,5 +747,98 @@ describe("handleGetThread anchored windows (jarvis B)", () => {
     expect(GET_THREAD_TOOL.description).toMatch(/hasMoreBefore/);
     expect(GET_THREAD_TOOL.description).toMatch(/absen/i);
     expect(GET_THREAD_TOOL.description).toMatch(/same as .*search/i);
+  });
+});
+
+// Jarvis B on top of A: anchored windows go through getThreadWindow
+// (SELECT * + fromRow), so A's identity fields must still be projected.
+describe("handleGetThread windows keep item A's identity fields", () => {
+  const T0 = Date.UTC(2026, 3, 1, 9, 0, 0);
+  const MIN = 60_000;
+
+  async function sqliteStore() {
+    const store = new SqliteMessageStore(new Database(":memory:"));
+    await store.upsertMessages([
+      mk({
+        id: "outlook:a@example.test:o1",
+        source: "outlook",
+        threadId: "conv-id",
+        sentAt: new Date(T0),
+        senderEmail: "one@example.test",
+        byOwner: false,
+        recipients: {
+          to: [{ name: "Owner", email: "a@example.test" }],
+          cc: [{ email: "two@example.test" }],
+          bcc: [],
+        },
+      }),
+      mk({
+        id: "outlook:a@example.test:o2",
+        source: "outlook",
+        threadId: "conv-id",
+        sentAt: new Date(T0 + MIN),
+        senderEmail: "a@example.test",
+        byOwner: true,
+        recipients: { to: [{ email: "one@example.test" }], cc: [], bcc: [] },
+      }),
+      mk({
+        id: "teams:a@example.test:t1",
+        threadId: "chat-id",
+        sentAt: new Date(T0),
+        senderId: "00000000-0000-0000-0000-0000000000a1",
+        senderType: "user",
+        byOwner: false,
+      }),
+      mk({
+        id: "teams:a@example.test:t2",
+        threadId: "chat-id",
+        sentAt: new Date(T0 + MIN),
+        senderType: "system",
+        byOwner: false,
+      }),
+    ]);
+    return store;
+  }
+
+  it("around_message_id on an Outlook thread projects byOwner, toRecipients, ccRecipients", async () => {
+    const r = await handleGetThread(await sqliteStore(), clock, {
+      thread_id: "conv-id",
+      around_message_id: "outlook:a@example.test:o2",
+    });
+    expect(r.messages).toMatchObject([
+      {
+        id: "outlook:a@example.test:o1",
+        byOwner: false,
+        toRecipients: [{ name: "Owner", email: "a@example.test" }],
+        ccRecipients: [{ email: "two@example.test" }],
+      },
+      {
+        id: "outlook:a@example.test:o2",
+        byOwner: true,
+        fromMe: true,
+        isAnchor: true,
+        toRecipients: [{ email: "one@example.test" }],
+        ccRecipients: [],
+      },
+    ]);
+  });
+
+  it("around_time and before on a Teams chat project senderId, senderType, byOwner", async () => {
+    const store = await sqliteStore();
+    for (const p of [
+      { around_time: new Date(T0 + MIN).toISOString() },
+      { before: new Date(T0 + 2 * MIN).toISOString() },
+    ]) {
+      const r = await handleGetThread(store, clock, { thread_id: "chat-id", ...p });
+      expect(r.messages).toMatchObject([
+        {
+          id: "teams:a@example.test:t1",
+          senderId: "00000000-0000-0000-0000-0000000000a1",
+          senderType: "user",
+          byOwner: false,
+        },
+        { id: "teams:a@example.test:t2", senderType: "system", byOwner: false },
+      ]);
+    }
   });
 });
