@@ -3,6 +3,7 @@ import {
   DEFAULT_GET_THREAD_LIMIT,
   MAX_GET_THREAD_LIMIT,
   type MessageStore,
+  type ThreadWindowAnchor,
 } from "../../store/message-store.js";
 import type { ChatType, Message, MessageSource } from "../../store/types.js";
 import { MAX_TOTAL_BODY_CHARS, projectBody } from "./body-projection.js";
@@ -20,6 +21,10 @@ export interface GetThreadParams {
   readonly limit?: number;
   readonly include_body?: boolean;
   readonly from_start?: boolean;
+  readonly before?: string;
+  readonly after?: string;
+  readonly around_message_id?: string;
+  readonly around_time?: string;
 }
 
 export interface ProjectedThreadMessage extends ProjectedIdentity {
@@ -38,12 +43,15 @@ export interface ProjectedThreadMessage extends ProjectedIdentity {
   readonly fromMe?: true;
   readonly body?: string;
   readonly bodyTruncated?: true;
+  readonly isAnchor?: true;
 }
 
 export interface GetThreadResult {
   readonly count: number;
   readonly messages: readonly ProjectedThreadMessage[];
   readonly bodyBudgetExhausted?: true;
+  readonly hasMoreBefore?: true;
+  readonly hasMoreAfter?: true;
 }
 
 export const GET_THREAD_TOOL = {
@@ -56,6 +64,10 @@ export const GET_THREAD_TOOL = {
     "Pass `from_start: true` ONLY when the user explicitly asks how a long conversation began (\"how did this thread start\", \"what was the original message\"). For everything else, omit the parameter and rely on the default.",
     "",
     'Prefer this over search when the user references a specific person or conversation by name ("did my wife send me...", "what did Gunter say about..."). A thread dump of ~50-200 messages is cheap and avoids the tokenization/language pitfalls of full-text search. Use search to find threads; use get_thread to read them.',
+    "",
+    "**Navigating a long thread.** Anchor the window instead of reading everything: `around_time` (e.g. the date a task is about) or `around_message_id` (a message id from search) returns the messages on both sides of that point; `before` returns the latest messages older than a time, `after` the earliest from a time, both together a range. Bounds are the same as `search`: `after` is inclusive, `before` is exclusive. Page with `before: <oldest sentAt>` (older) or `after: <newest sentAt>` (newer; `after` is inclusive, so skip ids you already have). Combine at most `after`+`before`; `around_*` stand alone; none of them with `from_start`.",
+    "",
+    "Every response says whether the thread continues beyond the returned slice: `hasMoreBefore: true` / `hasMoreAfter: true`. Absence of a flag is a known no (nothing older / newer is stored), not unknown. With `around_message_id`, that message carries `isAnchor: true`.",
     "",
     'Pass `include_body: true` only when the user wants the *text* of the messages (e.g. "read me the mail", "what did it say", "summarize"). Otherwise the default (snippets only) is cheaper on context. Very long bodies are head-truncated and flagged with `bodyTruncated: true`; when the per-call body budget is exhausted, later messages are returned without a body and the response carries `bodyBudgetExhausted: true`.',
     "",
@@ -87,6 +99,27 @@ export const GET_THREAD_TOOL = {
         type: "boolean",
         description:
           "If true, return the FIRST `limit` messages of the thread (oldest-first, the original start of the conversation). Default false: return the LATEST `limit` messages, ordered chronologically within the slice. Pass true only when the user explicitly asks how a long conversation began.",
+      },
+      before: {
+        type: "string",
+        description:
+          "Exclusive upper bound on sentAt, ISO 8601 (same as search). Alone: the latest `limit` messages older than this. With `after`: the end of a range.",
+      },
+      after: {
+        type: "string",
+        description:
+          "Inclusive lower bound on sentAt, ISO 8601, e.g. '2026-03-21T00:00:00Z' or '2026-03-21' (same as search). Returns the earliest `limit` messages from this point.",
+      },
+      around_message_id: {
+        type: "string",
+        minLength: 1,
+        description:
+          "Centre the window on this message (an `id` from a prior result; it must belong to `thread_id`). Up to (limit-1)/2 messages before it, the message itself (`isAnchor: true`), the rest after. Not combinable with other window params.",
+      },
+      around_time: {
+        type: "string",
+        description:
+          "Centre the window on a point in time, ISO 8601; a bare date means 00:00 UTC. Up to limit/2 messages before it, the rest from it. A short side is not back-filled; follow `hasMoreBefore`/`hasMoreAfter`. Not combinable with other window params.",
       },
     },
     required: ["thread_id"],
@@ -126,16 +159,21 @@ export async function handleGetThread(
   ) {
     throw new InvalidParamsError("from_start must be a boolean");
   }
-  const rows = await store.getThread({
+  const anchor = await resolveAnchor(store, threadId, params);
+  const window = await store.getThreadWindow({
     threadId,
     ...(limit !== undefined && { limit }),
-    ...(params.from_start === true && { fromStart: true }),
+    anchor,
   });
+  const rows = window.messages;
+  const anchorId =
+    anchor.kind === "aroundMessage" ? anchor.id : undefined;
   const includeBody = params.include_body === true;
   let remaining = MAX_TOTAL_BODY_CHARS;
   let exhausted = false;
   const messages = rows.map((m) => {
-    const base = projectCore(m);
+    const core = projectCore(m);
+    const base = m.id === anchorId ? { ...core, isAnchor: true as const } : core;
     if (!includeBody) return base;
     const bp = projectBody(m, remaining);
     if (bp.body === undefined) {
@@ -152,8 +190,88 @@ export async function handleGetThread(
   return {
     count: rows.length,
     messages,
-    ...(exhausted && { bodyBudgetExhausted: true as const }),
+    ...(exhausted ? { bodyBudgetExhausted: true as const } : {}),
+    ...(window.hasMoreBefore && { hasMoreBefore: true as const }),
+    ...(window.hasMoreAfter && { hasMoreAfter: true as const }),
   };
+}
+
+// Validates the window params and turns them into a store anchor.
+// Allowed: none | before | after | after+before | around_message_id |
+// around_time; from_start only alone.
+async function resolveAnchor(
+  store: MessageStore,
+  threadId: string,
+  params: GetThreadParams,
+): Promise<ThreadWindowAnchor> {
+  const before = optionalIso(params.before, "before");
+  const after = optionalIso(params.after, "after");
+  const aroundTime = optionalIso(params.around_time, "around_time");
+  const aroundId = params.around_message_id;
+  if (
+    aroundId !== undefined &&
+    (typeof aroundId !== "string" || aroundId.length === 0)
+  ) {
+    throw new InvalidParamsError("around_message_id must be a non-empty string");
+  }
+  const windowParams = [
+    before !== undefined && "before",
+    after !== undefined && "after",
+    aroundTime !== undefined && "around_time",
+    aroundId !== undefined && "around_message_id",
+  ].filter((p): p is string => p !== false);
+
+  if (params.from_start === true) {
+    if (windowParams.length > 0) {
+      throw new InvalidParamsError(
+        `from_start cannot be combined with ${windowParams.join(", ")}`,
+      );
+    }
+    return { kind: "first" };
+  }
+  for (const around of ["around_time", "around_message_id"]) {
+    if (windowParams.includes(around) && windowParams.length > 1) {
+      throw new InvalidParamsError(
+        `${around} cannot be combined with ${windowParams.filter((p) => p !== around).join(", ")}`,
+      );
+    }
+  }
+  if (aroundId !== undefined) {
+    const m = await store.getMessage(aroundId);
+    if (m === null) {
+      throw new InvalidParamsError("around_message_id not found");
+    }
+    if (m.threadId !== threadId) {
+      throw new InvalidParamsError(
+        "around_message_id belongs to another thread than thread_id",
+      );
+    }
+    return { kind: "aroundMessage", id: m.id, sentAt: m.sentAt };
+  }
+  if (aroundTime !== undefined) return { kind: "aroundTime", at: aroundTime };
+  if (after !== undefined) {
+    if (before !== undefined && after.getTime() > before.getTime()) {
+      throw new InvalidParamsError("after must be <= before");
+    }
+    return before === undefined
+      ? { kind: "after", after }
+      : { kind: "after", after, before };
+  }
+  if (before !== undefined) return { kind: "before", before };
+  return { kind: "latest" };
+}
+
+// Same parsing as search's after/before ('2026-03-21' = 00:00 UTC).
+function optionalIso(value: unknown, name: string): Date | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "string") {
+    throw new InvalidParamsError(`${name} must be an ISO 8601 string`);
+  }
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.getTime())) {
+    throw new InvalidParamsError(`${name} must be a valid ISO 8601 string`);
+  }
+  return parsed;
 }
 
 function snippetFrom(m: Message): string | undefined {

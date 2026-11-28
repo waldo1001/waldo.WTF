@@ -82,26 +82,26 @@ describe("handleGetThread", () => {
     ).rejects.toBeInstanceOf(InvalidParamsError);
   });
 
-  it("plumbs fromStart=undefined to the store when from_start is omitted (new default = latest N)", async () => {
+  it("plumbs the latest-N window to the store when from_start is omitted", async () => {
     const store = new InMemoryMessageStore();
     await handleGetThread(store, clock, { thread_id: "chat-1" });
-    const call = store.calls.find((c) => c.method === "getThread");
-    expect(call?.method).toBe("getThread");
-    if (call?.method === "getThread") {
-      expect(call.opts.fromStart).toBeUndefined();
+    const call = store.calls.find((c) => c.method === "getThreadWindow");
+    expect(call?.method).toBe("getThreadWindow");
+    if (call?.method === "getThreadWindow") {
+      expect(call.opts.anchor).toEqual({ kind: "latest" });
     }
   });
 
-  it("plumbs fromStart=true to the store when from_start: true is passed", async () => {
+  it("plumbs the first-N window to the store when from_start: true is passed", async () => {
     const store = new InMemoryMessageStore();
     await handleGetThread(store, clock, {
       thread_id: "chat-1",
       from_start: true,
     });
-    const call = store.calls.find((c) => c.method === "getThread");
-    expect(call?.method).toBe("getThread");
-    if (call?.method === "getThread") {
-      expect(call.opts.fromStart).toBe(true);
+    const call = store.calls.find((c) => c.method === "getThreadWindow");
+    expect(call?.method).toBe("getThreadWindow");
+    if (call?.method === "getThreadWindow") {
+      expect(call.opts.anchor).toEqual({ kind: "first" });
     }
   });
 
@@ -577,5 +577,159 @@ describe("handleGetThread pinned existing shape (jarvis B)", () => {
     });
     expect(result.count).toBe(1);
     expect(result.messages.map((m) => m.id)).toEqual(["teams:a@example.test:p1"]);
+  });
+});
+
+describe("handleGetThread anchored windows (jarvis B)", () => {
+  const T0 = Date.UTC(2026, 3, 1, 9, 0, 0);
+  const MIN = 60_000;
+  const iso = (i: number) => new Date(T0 + i * MIN).toISOString();
+  const seed = () =>
+    new InMemoryMessageStore({
+      seed: {
+        messages: Array.from({ length: 10 }, (_, i) =>
+          mk({
+            id: `teams:a@example.test:m${i}`,
+            threadId: "chat-w",
+            sentAt: new Date(T0 + i * MIN),
+            body: `m${i}`,
+          }),
+        ),
+      },
+    });
+  const ids = (r: { messages: readonly { id: string }[] }) =>
+    r.messages.map((m) => m.id.replace("teams:a@example.test:", ""));
+
+  it("default call on a thread longer than limit sets hasMoreBefore only", async () => {
+    const r = await handleGetThread(seed(), clock, { thread_id: "chat-w", limit: 3 });
+    expect(ids(r)).toEqual(["m7", "m8", "m9"]);
+    expect(r.hasMoreBefore).toBe(true);
+    expect("hasMoreAfter" in r).toBe(false);
+  });
+
+  it("from_start on a longer thread sets hasMoreAfter only", async () => {
+    const r = await handleGetThread(seed(), clock, {
+      thread_id: "chat-w",
+      limit: 3,
+      from_start: true,
+    });
+    expect(ids(r)).toEqual(["m0", "m1", "m2"]);
+    expect("hasMoreBefore" in r).toBe(false);
+    expect(r.hasMoreAfter).toBe(true);
+  });
+
+  it("before is exclusive and returns the latest messages below it", async () => {
+    const r = await handleGetThread(seed(), clock, {
+      thread_id: "chat-w",
+      limit: 2,
+      before: iso(5),
+    });
+    expect(ids(r)).toEqual(["m3", "m4"]);
+    expect(r.hasMoreBefore).toBe(true);
+    expect(r.hasMoreAfter).toBe(true);
+  });
+
+  it("after is inclusive and returns the earliest messages from it", async () => {
+    const r = await handleGetThread(seed(), clock, {
+      thread_id: "chat-w",
+      limit: 2,
+      after: iso(8),
+    });
+    expect(ids(r)).toEqual(["m8", "m9"]);
+    expect(r.hasMoreBefore).toBe(true);
+    expect("hasMoreAfter" in r).toBe(false);
+  });
+
+  it("after + before returns the range", async () => {
+    const r = await handleGetThread(seed(), clock, {
+      thread_id: "chat-w",
+      after: iso(2),
+      before: iso(4),
+    });
+    expect(ids(r)).toEqual(["m2", "m3"]);
+  });
+
+  it("around_time centres on the time; a bare date is UTC midnight", async () => {
+    const r = await handleGetThread(seed(), clock, {
+      thread_id: "chat-w",
+      limit: 4,
+      around_time: iso(5),
+    });
+    expect(ids(r)).toEqual(["m3", "m4", "m5", "m6"]);
+    const store = seed();
+    await handleGetThread(store, clock, { thread_id: "chat-w", around_time: "2026-04-01" });
+    const call = store.calls.find((c) => c.method === "getThreadWindow");
+    if (call?.method === "getThreadWindow") {
+      expect(call.opts.anchor).toEqual({
+        kind: "aroundTime",
+        at: new Date("2026-04-01T00:00:00Z"),
+      });
+    }
+  });
+
+  it("around_message_id centres on the message and marks only it isAnchor", async () => {
+    const r = await handleGetThread(seed(), clock, {
+      thread_id: "chat-w",
+      limit: 3,
+      around_message_id: "teams:a@example.test:m5",
+    });
+    expect(ids(r)).toEqual(["m4", "m5", "m6"]);
+    expect(r.messages.map((m) => m.isAnchor)).toEqual([undefined, true, undefined]);
+    expect(r.hasMoreBefore).toBe(true);
+    expect(r.hasMoreAfter).toBe(true);
+  });
+
+  it("isAnchor is never set without around_message_id", async () => {
+    const r = await handleGetThread(seed(), clock, { thread_id: "chat-w" });
+    expect(r.messages.every((m) => !("isAnchor" in m))).toBe(true);
+  });
+
+  it.each([
+    [{ from_start: true, before: "2026-04-01T09:05:00Z" }, /from_start/],
+    [{ from_start: true, around_time: "2026-04-01T09:05:00Z" }, /from_start/],
+    [{ around_time: "2026-04-01T09:05:00Z", before: "2026-04-01T09:06:00Z" }, /around_time/],
+    [{ around_message_id: "teams:a@example.test:m5", after: "2026-04-01T09:00:00Z" }, /around_message_id/],
+    [{ around_message_id: "teams:a@example.test:m5", around_time: "2026-04-01T09:00:00Z" }, /around_/],
+    [{ before: "not a date" }, /before/],
+    [{ after: 12 as unknown as string }, /after/],
+    [{ around_time: "yesterday-ish" }, /around_time/],
+    [{ after: "2026-04-01T10:00:00Z", before: "2026-04-01T09:00:00Z" }, /after must be <= before/],
+    [{ around_message_id: "" }, /around_message_id/],
+  ])("rejects invalid combination %j", async (extra, msg) => {
+    await expect(
+      handleGetThread(seed(), clock, { thread_id: "chat-w", ...extra }),
+    ).rejects.toThrow(msg);
+  });
+
+  it("rejects around_message_id that is unknown or in another thread", async () => {
+    const store = seed();
+    await store.upsertMessages([
+      mk({ id: "teams:a@example.test:other", threadId: "chat-other" }),
+    ]);
+    await expect(
+      handleGetThread(store, clock, { thread_id: "chat-w", around_message_id: "nope" }),
+    ).rejects.toThrow(/not found/);
+    await expect(
+      handleGetThread(store, clock, {
+        thread_id: "chat-w",
+        around_message_id: "teams:a@example.test:other",
+      }),
+    ).rejects.toThrow(/belongs to another thread/);
+    await expect(
+      handleGetThread(store, clock, { thread_id: "chat-w", around_message_id: "nope" }),
+    ).rejects.toBeInstanceOf(InvalidParamsError);
+  });
+
+  it("descriptor lists the new optional params and documents bounds and flag absence", () => {
+    const props = GET_THREAD_TOOL.inputSchema.properties;
+    expect(Object.keys(props)).toEqual(
+      expect.arrayContaining(["before", "after", "around_message_id", "around_time"]),
+    );
+    expect(GET_THREAD_TOOL.inputSchema.required).toEqual(["thread_id"]);
+    expect(props.before.description).toMatch(/exclusive/i);
+    expect(props.after.description).toMatch(/inclusive/i);
+    expect(GET_THREAD_TOOL.description).toMatch(/hasMoreBefore/);
+    expect(GET_THREAD_TOOL.description).toMatch(/absen/i);
+    expect(GET_THREAD_TOOL.description).toMatch(/same as .*search/i);
   });
 });
