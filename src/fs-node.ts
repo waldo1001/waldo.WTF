@@ -23,6 +23,38 @@ function compileGlob(glob: string): (name: string) => boolean {
   return (name) => regex.test(name);
 }
 
+/**
+ * Watch `dir` (depth 0) for new files whose basename matches `glob`.
+ * `onReady` fires once chokidar has finished its initial scan; files created
+ * before that are treated as initial and not reported (ignoreInitial).
+ * Returns a function that closes the watcher.
+ */
+export function watchDir(
+  dir: string,
+  glob: string,
+  onEvent: (fullPath: string) => void,
+  onReady?: () => void,
+): () => void {
+  const matches = compileGlob(glob);
+  const watcher = chokidar.watch(dir, {
+    ignoreInitial: true,
+    depth: 0,
+    awaitWriteFinish: {
+      stabilityThreshold: 500,
+      pollInterval: 100,
+    },
+  });
+  const handle = (fullPath: string): void => {
+    const name = path.basename(fullPath);
+    if (matches(name)) onEvent(fullPath);
+  };
+  watcher.on("add", handle);
+  if (onReady !== undefined) watcher.on("ready", onReady);
+  return () => {
+    void watcher.close();
+  };
+}
+
 export const nodeFileSystem: FileSystem = {
   async readFile(p) {
     return fs.readFile(p);
@@ -46,23 +78,7 @@ export const nodeFileSystem: FileSystem = {
     }
   },
   watch(dir, glob, onEvent) {
-    const matches = compileGlob(glob);
-    const watcher = chokidar.watch(dir, {
-      ignoreInitial: true,
-      depth: 0,
-      awaitWriteFinish: {
-        stabilityThreshold: 500,
-        pollInterval: 100,
-      },
-    });
-    const handle = (fullPath: string): void => {
-      const name = path.basename(fullPath);
-      if (matches(name)) onEvent(fullPath);
-    };
-    watcher.on("add", handle);
-    return () => {
-      void watcher.close();
-    };
+    return watchDir(dir, glob, onEvent);
   },
   async listDir(p) {
     return fs.readdir(p);

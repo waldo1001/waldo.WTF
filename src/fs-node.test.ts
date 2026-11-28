@@ -2,7 +2,7 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { moveAcrossDevices, nodeFileSystem } from "./fs-node.js";
+import { moveAcrossDevices, nodeFileSystem, watchDir } from "./fs-node.js";
 
 describe("nodeFileSystem passthrough methods", () => {
   let tmpDir: string;
@@ -109,20 +109,46 @@ describe("nodeFileSystem.watch (chokidar integration)", () => {
     await fs.rm(tmpDir, { recursive: true, force: true });
   });
 
+  // Start a watcher and resolve once chokidar reports `ready`. With
+  // ignoreInitial, a file created before `ready` is never reported, so a
+  // fixed sleep made these tests flaky under full-suite load.
+  const startWatch = async (
+    seen: string[],
+  ): Promise<() => void> => {
+    let stop: () => void = () => {};
+    await new Promise<void>((resolve) => {
+      stop = watchDir(tmpDir, "WhatsApp Chat*", (p) => seen.push(p), resolve);
+    });
+    return stop;
+  };
+
+  const waitFor = async (cond: () => boolean, timeoutMs = 8000): Promise<void> => {
+    const deadline = Date.now() + timeoutMs;
+    while (!cond() && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 50));
+    }
+  };
+
+  it("watchDir calls onReady once the watcher is live", async () => {
+    let ready = false;
+    let stop: () => void = () => {};
+    await new Promise<void>((resolve) => {
+      stop = watchDir(tmpDir, "*", () => {}, () => {
+        ready = true;
+        resolve();
+      });
+    });
+    stop();
+    expect(ready).toBe(true);
+  }, 10000);
+
   it("fires the callback when a matching file is created", async () => {
     const seen: string[] = [];
-    const stop = nodeFileSystem.watch(tmpDir, "WhatsApp Chat*", (p) => {
-      seen.push(p);
-    });
-
-    // Give chokidar a moment to become ready.
-    await new Promise((r) => setTimeout(r, 200));
+    const stop = await startWatch(seen);
 
     const target = path.join(tmpDir, "WhatsApp Chat - Mom.txt");
     await fs.writeFile(target, "[15/04/2026, 09:03:17] waldo: hi\n");
-
-    // Wait for awaitWriteFinish (500ms stability) + buffer.
-    await new Promise((r) => setTimeout(r, 1500));
+    await waitFor(() => seen.includes(target));
 
     stop();
     expect(seen).toContain(target);
@@ -130,24 +156,26 @@ describe("nodeFileSystem.watch (chokidar integration)", () => {
 
   it("ignores files that do not match the glob", async () => {
     const seen: string[] = [];
-    const stop = nodeFileSystem.watch(tmpDir, "WhatsApp Chat*", (p) => {
-      seen.push(p);
-    });
-    await new Promise((r) => setTimeout(r, 200));
+    const stop = await startWatch(seen);
 
     await fs.writeFile(path.join(tmpDir, "something-else.txt"), "x");
-    await new Promise((r) => setTimeout(r, 1500));
+    await new Promise((r) => setTimeout(r, 50));
+    // A matching file written afterwards proves the watcher was live while
+    // the non-matching file was processed (both share the same stability window).
+    const marker = path.join(tmpDir, "WhatsApp Chat - Marker.txt");
+    await fs.writeFile(marker, "x");
+    await waitFor(() => seen.includes(marker));
+    await new Promise((r) => setTimeout(r, 300));
 
     stop();
-    expect(seen).toEqual([]);
+    expect(seen).toEqual([marker]);
   }, 10000);
 
-  it("stop() unsubscribes — no more events after close", async () => {
+  it("nodeFileSystem.watch delegates and stop() unsubscribes", async () => {
     const seen: string[] = [];
     const stop = nodeFileSystem.watch(tmpDir, "WhatsApp Chat*", (p) => {
       seen.push(p);
     });
-    await new Promise((r) => setTimeout(r, 200));
     stop();
     await new Promise((r) => setTimeout(r, 100));
 

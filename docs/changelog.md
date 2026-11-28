@@ -11,6 +11,10 @@ skill.
 
 ---
 
+## 2026-11-28
+
+- Fixed flaky `fs-node` watch tests (failed at random under full-suite load and tripped the 90% branch gate on `src/fs-node.ts`): new exported `watchDir(dir, glob, onEvent, onReady?)` exposes chokidar's `ready`; tests wait for it instead of a fixed 200 ms sleep. No runtime behaviour change. Plan: [fix-fs-node-watch-flake.md](plans/done/fix-fs-node-watch-flake.md).
+
 ## 2026-11-11
 
 - **Dependency security update**: `@azure/msal-node` 5.6 -> 7.2.1 (GHSA-xcx6-jx8p-x3h5, high; auth-code flow, not used here); lockfile `zod` >= 4.6.6 and `body-parser` >= 2.4.0 (high), `qs`/`fast-uri` (moderate); dev `vitest` 4.1.12. Existing token cache verified compatible before deploy (all refresh tokens refresh under msal 7), so no re-login. Plan: [deps-audit-nov2026.md](plans/done/deps-audit-nov2026.md).
