@@ -496,3 +496,86 @@ describe("handleGetThread", () => {
     expect(result.messages[2]?.fromMe).toBeUndefined();
   });
 });
+
+// Jarvis B rule 1: waldo.Jarvis parses get_thread without a model in the loop.
+// These goldens pin every pre-existing field so the windowing work can only ADD.
+describe("handleGetThread pinned existing shape (jarvis B)", () => {
+  const full = (): Message[] => [
+    mk({
+      id: "teams:a@example.test:p1",
+      threadId: "chat-pin",
+      threadName: "Pinned chat",
+      senderName: "Sender One",
+      senderEmail: "one@example.test",
+      sentAt: new Date("2026-04-13T09:00:00Z"),
+      chatType: "group",
+      replyToId: "root",
+      mentions: ["two@example.test"],
+      body: "first body",
+      rawJson: JSON.stringify({ secret: true }),
+    }),
+    mk({
+      id: "teams:a@example.test:p2",
+      threadId: "chat-pin",
+      threadName: "Pinned chat",
+      sentAt: new Date("2026-04-13T10:00:00Z"),
+      fromMe: true,
+      bodyHtml: "<p>second</p>",
+    }),
+  ];
+
+  it("default call returns exactly {count, messages} with every pre-existing item field", async () => {
+    const store = new InMemoryMessageStore({ seed: { messages: full() } });
+    const result = await handleGetThread(store, clock, { thread_id: "chat-pin" });
+    expect(result).toEqual({
+      count: 2,
+      messages: [
+        {
+          id: "teams:a@example.test:p1",
+          source: "teams",
+          account: "a@example.test",
+          threadId: "chat-pin",
+          threadName: "Pinned chat",
+          senderName: "Sender One",
+          senderEmail: "one@example.test",
+          sentAt: "2026-04-13T09:00:00.000Z",
+          snippet: "first body",
+          chatType: "group",
+          replyToId: "root",
+          mentions: ["two@example.test"],
+        },
+        {
+          id: "teams:a@example.test:p2",
+          source: "teams",
+          account: "a@example.test",
+          threadId: "chat-pin",
+          threadName: "Pinned chat",
+          sentAt: "2026-04-13T10:00:00.000Z",
+          snippet: "<p>second</p>",
+          fromMe: true,
+        },
+      ],
+    });
+  });
+
+  it("include_body keeps body on items and bodyBudgetExhausted absent when bodies fit", async () => {
+    const store = new InMemoryMessageStore({ seed: { messages: full() } });
+    const result = await handleGetThread(store, clock, {
+      thread_id: "chat-pin",
+      include_body: true,
+    });
+    expect(Object.keys(result).sort()).toEqual(["count", "messages"]);
+    expect(result.messages[0]?.body).toBe("first body");
+  });
+
+  it("from_start: true keeps {count, messages} and oldest-first order", async () => {
+    const store = new InMemoryMessageStore({ seed: { messages: full() } });
+    const result = await handleGetThread(store, clock, {
+      thread_id: "chat-pin",
+      from_start: true,
+      limit: 1,
+    });
+    expect(result.count).toBe(1);
+    expect(result.messages.map((m) => m.id)).toEqual(["teams:a@example.test:p1"]);
+  });
+});

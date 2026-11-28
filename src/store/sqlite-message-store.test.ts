@@ -278,3 +278,68 @@ describe("SqliteMessageStore — sqlite-specific behavior", () => {
     ]);
   });
 });
+
+// Jarvis B rule 1: the subject_key column added for find_related is an
+// internal index column. It must never leak into the Message objects the
+// read paths return, and list_threads summaries keep their exact shape.
+describe("SqliteMessageStore pinned read shapes (jarvis B)", () => {
+  const seed = (): Message =>
+    baseMsg("outlook:a@example.test:pin-1", {
+      threadId: "conv-pin",
+      threadName: "RE: Quarterly planning review",
+      senderName: "Sender One",
+      senderEmail: "one@example.test",
+      body: "planning body text",
+      rawJson: JSON.stringify({ conversationIndex: "AQ==" }),
+    });
+
+  const expectedMessage = {
+    id: "outlook:a@example.test:pin-1",
+    source: "outlook",
+    account: "a@example.test",
+    nativeId: "native-outlook:a@example.test:pin-1",
+    threadId: "conv-pin",
+    threadName: "RE: Quarterly planning review",
+    senderName: "Sender One",
+    senderEmail: "one@example.test",
+    sentAt: new Date("2026-04-13T10:00:00.123Z"),
+    importedAt: new Date("2026-04-13T10:05:00.456Z"),
+    body: "planning body text",
+    rawJson: JSON.stringify({ conversationIndex: "AQ==" }),
+  };
+
+  it("getThread returns the exact pre-existing Message shape", async () => {
+    const store = new SqliteMessageStore(new Database(":memory:"));
+    await store.upsertMessages([seed()]);
+    expect(await store.getThread({ threadId: "conv-pin" })).toEqual([
+      expectedMessage,
+    ]);
+  });
+
+  it("searchMessages and getRecentMessages return the exact pre-existing Message shape", async () => {
+    const store = new SqliteMessageStore(new Database(":memory:"));
+    await store.upsertMessages([seed()]);
+    const { hits } = await store.searchMessages("planning", 10);
+    expect(hits.map((h) => h.message)).toEqual([expectedMessage]);
+    const { messages } = await store.getRecentMessages({
+      since: new Date("2026-04-01T00:00:00Z"),
+      limit: 10,
+    });
+    expect(messages).toEqual([expectedMessage]);
+  });
+
+  it("listThreadSummaries keeps its exact shape", async () => {
+    const store = new SqliteMessageStore(new Database(":memory:"));
+    await store.upsertMessages([seed()]);
+    expect(await store.listThreadSummaries({ source: "outlook" })).toEqual([
+      {
+        source: "outlook",
+        threadId: "conv-pin",
+        threadName: "RE: Quarterly planning review",
+        messageCount: 1,
+        newestSentAt: new Date("2026-04-13T10:00:00.123Z"),
+        oldestSentAt: new Date("2026-04-13T10:00:00.123Z"),
+      },
+    ]);
+  });
+});
