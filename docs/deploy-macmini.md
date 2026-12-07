@@ -40,7 +40,7 @@ chokidar watcher imports + archives them.
 ## Prerequisites (one-time)
 
 - Homebrew `node@22` + Xcode CLT (for any better-sqlite3 source build).
-- Passwordless sudo for `waldo`: `/etc/sudoers.d/waldo` (`waldo ALL=(ALL) NOPASSWD: ALL`).
+- `sudo` for `waldo` asks for a password (the earlier `/etc/sudoers.d/waldo` NOPASSWD rule is gone, verified 2026-12-07). Day-to-day restarts do not need it, see "Day-to-day".
 - Tailscale (standalone app) with MagicDNS + HTTPS certificates enabled in the admin console.
 - Remote Login (sshd) ON, with the laptop's key in `~/.ssh/authorized_keys` (for WhatsApp push).
 - `npm ci` in the repo (installs deps incl. `tsx`; **not** `--omit=dev`).
@@ -89,10 +89,16 @@ Implications — every route is reachable by anyone who knows the hostname:
 ## Day-to-day
 
 - **Deploy a change**: `/deploy-local` (or: `git pull --ff-only` → `npm ci` →
-  `sudo launchctl kickstart -k system/com.waldo.wtf.server` → smoke `/health`).
+  restart, see below → smoke `/health`).
 - **Run a migration**: `/deploy-local --migrate <name>` (see `docs/migrations/`).
 - **Logs**: `tail -f /Users/waldo/waldo-wtf/logs/server.out.log`.
-- **Restart**: `sudo launchctl kickstart -k system/com.waldo.wtf.server`.
+- **Restart**: `sudo launchctl kickstart -k system/com.waldo.wtf.server` (asks for
+  the password; over SSH use `ssh -t`). Without sudo: the service runs as `waldo` with
+  `KeepAlive`, so `pkill -TERM -f "waldo.wtf/node_modules/.bin/tsx /Users/waldo/Sourcecode/waldo.wtf/src/cli.ts"`
+  stops it and launchd starts it again within about 10 seconds. Check `pgrep -fl`
+  first so the pattern does not hit a running `--add-account` login.
+- **Funnel status**: `/Applications/Tailscale.app/Contents/MacOS/Tailscale funnel status`
+  (no sudo needed to read it).
 - **Stop**: `sudo launchctl bootout system/com.waldo.wtf.server`.
 
 ## Signing in an account on the mini
@@ -112,10 +118,25 @@ WALDO_LOGIN_PORT=8400 WALDO_WATCHDOG_DISABLED=1 /opt/homebrew/opt/node@22/bin/no
 # open the printed URL in the browser on your laptop
 ```
 
-Same recipe for `--calendar-enable <user>`, `--transcripts-enable <user>`
-and `--add-account --tenant <id>`. An account that has calendar or
-transcript scopes needs its `--transcripts-enable` / `--calendar-enable`
-run too, so the new session carries those scopes.
+Run it once per account and pick that account in the browser. Notes from
+the first rollout (2026-12-07):
+
+- **One SSH hop only.** Run the `ssh -L` command on the laptop, not again on
+  the mini: a second session on the mini takes port 8400 there, the login
+  then silently falls back to a random port and the browser ends on "can't
+  connect". The printed URL must contain `redirect_uri=http%3A%2F%2Flocalhost%3A8400`.
+- **Plain `--add-account` is enough** for an account that already has
+  calendar, transcript or channel scopes: consent is kept, and the new
+  session serves those scopes too. `--calendar-enable <user>` and
+  `--transcripts-enable <user>` are only for turning those features on.
+- **A guest-tenant profile drops out for one tick.** A fresh sign-in
+  rewrites the account's cache entry with only its home tenant. The first
+  tick after it logs one profile less (`4 account(s), 19 ok` instead of
+  `4 account(s), 5 profile(s), 25 ok`); the next tick has it back, because
+  the Viva sync asks a token for the guest tenant again. If it stays away,
+  run `--add-account --tenant <guest tenant id>`.
+- The running service needs no restart: it reads the token cache from disk
+  on every use.
 
 ## Operational notes
 
