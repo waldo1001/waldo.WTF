@@ -29,6 +29,9 @@ interface FakePcaOptions {
   deviceCodeMessage?: string;
   deviceCodeResult?: { account: AccountInfo };
   deviceCodeError?: Error;
+  interactiveUrl?: string;
+  interactiveResult?: { account: AccountInfo };
+  interactiveError?: Error;
 }
 
 class FakePca {
@@ -39,6 +42,12 @@ class FakePca {
     forceRefresh?: boolean;
   }> = [];
   readonly deviceCodeCalls: Array<{ scopes: string[] }> = [];
+  readonly interactiveCalls: Array<{
+    scopes: string[];
+    prompt?: string;
+    preferredPort?: number;
+    hasPreferredPort: boolean;
+  }> = [];
 
   constructor(private readonly opts: FakePcaOptions) {}
 
@@ -81,6 +90,28 @@ class FakePca {
       throw new Error("FakePca: no deviceCodeResult configured");
     }
     return this.opts.deviceCodeResult;
+  }
+
+  async acquireTokenInteractive(req: {
+    scopes: string[];
+    prompt?: string;
+    preferredPort?: number;
+    openBrowser: (url: string) => Promise<void>;
+  }): Promise<{ account: AccountInfo }> {
+    this.interactiveCalls.push({
+      scopes: req.scopes,
+      ...(req.prompt !== undefined && { prompt: req.prompt }),
+      ...(req.preferredPort !== undefined && { preferredPort: req.preferredPort }),
+      hasPreferredPort: "preferredPort" in req,
+    });
+    await req.openBrowser(
+      this.opts.interactiveUrl ?? "https://login.example.invalid/authorize?x=1",
+    );
+    if (this.opts.interactiveError) throw this.opts.interactiveError;
+    if (!this.opts.interactiveResult) {
+      throw new Error("FakePca: no interactiveResult configured");
+    }
+    return this.opts.interactiveResult;
   }
 }
 
@@ -515,5 +546,122 @@ describe("MsalAuthClient", () => {
     await built.afterCacheAccess(tokenCtx as never);
     expect(loads.length).toBeGreaterThanOrEqual(1);
     expect(saves).toEqual(["serialized-blob"]);
+  });
+  describe("loginInteractive", () => {
+    const makeInteractiveClient = (
+      pcaOpts: FakePcaOptions = {},
+      openBrowser?: (url: string) => Promise<void>,
+    ): { client: MsalAuthClient; pca: FakePca } => {
+      const pca = new FakePca({
+        interactiveResult: { account: makeAccountInfo() },
+        ...pcaOpts,
+      });
+      const client = new MsalAuthClient({
+        clientId: "cid",
+        cacheStore: makeCacheStore(),
+        pca: pca as unknown as never,
+        ...(openBrowser !== undefined && { openBrowser }),
+      });
+      return { client, pca };
+    };
+
+    it("loginInteractive returns the account from acquireTokenInteractive", async () => {
+      const info = makeAccountInfo({
+        username: "b@example.invalid",
+        homeAccountId: "home-2",
+        tenantId: "tenant-2",
+      });
+      const { client } = makeInteractiveClient({
+        interactiveResult: { account: info },
+      });
+      const account = await client.loginInteractive(() => {});
+      expect(account).toEqual({
+        username: "b@example.invalid",
+        homeAccountId: "home-2",
+        tenantId: "tenant-2",
+      });
+    });
+
+    it("loginInteractive without scopes requests the default Graph scopes", async () => {
+      const { client, pca } = makeInteractiveClient();
+      await client.loginInteractive(() => {});
+      expect(pca.interactiveCalls[0]?.scopes).toEqual([...SCOPES]);
+    });
+
+    it("loginInteractive with scopes override forwards those scopes", async () => {
+      const { client, pca } = makeInteractiveClient();
+      await client.loginInteractive(() => {}, { scopes: [YAMMER_SCOPE] });
+      expect(pca.interactiveCalls[0]?.scopes).toEqual([YAMMER_SCOPE]);
+    });
+
+    it("loginInteractive always sends prompt=select_account", async () => {
+      const { client, pca } = makeInteractiveClient();
+      await client.loginInteractive(() => {});
+      expect(pca.interactiveCalls[0]?.prompt).toBe("select_account");
+    });
+
+    it("loginInteractive prints the sign-in URL through onPrompt", async () => {
+      const { client } = makeInteractiveClient({
+        interactiveUrl: "https://login.example.invalid/authorize?state=abc",
+      });
+      const onPrompt = vi.fn();
+      await client.loginInteractive(onPrompt);
+      expect(onPrompt).toHaveBeenCalledTimes(1);
+      expect(onPrompt.mock.calls[0]?.[0]).toContain(
+        "https://login.example.invalid/authorize?state=abc",
+      );
+    });
+
+    it("loginInteractive calls the injected browser opener with the URL", async () => {
+      const openBrowser = vi.fn(async () => {});
+      const { client } = makeInteractiveClient(
+        { interactiveUrl: "https://login.example.invalid/authorize?state=abc" },
+        openBrowser,
+      );
+      await client.loginInteractive(() => {});
+      expect(openBrowser).toHaveBeenCalledExactlyOnceWith(
+        "https://login.example.invalid/authorize?state=abc",
+      );
+    });
+
+    it("loginInteractive still succeeds when the browser opener throws", async () => {
+      const openBrowser = vi.fn(async () => {
+        throw new Error("no display");
+      });
+      const { client } = makeInteractiveClient({}, openBrowser);
+      const onPrompt = vi.fn();
+      const account = await client.loginInteractive(onPrompt);
+      expect(account.username).toBe("a@example.invalid");
+      expect(onPrompt).toHaveBeenCalledTimes(1);
+    });
+
+    it("loginInteractive without an opener only prints the URL", async () => {
+      const { client } = makeInteractiveClient();
+      const onPrompt = vi.fn();
+      const account = await client.loginInteractive(onPrompt);
+      expect(account.username).toBe("a@example.invalid");
+      expect(onPrompt).toHaveBeenCalledTimes(1);
+    });
+
+    it("loginInteractive forwards preferredPort when given", async () => {
+      const { client, pca } = makeInteractiveClient();
+      await client.loginInteractive(() => {}, { port: 8400 });
+      expect(pca.interactiveCalls[0]?.preferredPort).toBe(8400);
+    });
+
+    it("loginInteractive omits preferredPort when not given", async () => {
+      const { client, pca } = makeInteractiveClient();
+      await client.loginInteractive(() => {});
+      expect(pca.interactiveCalls[0]?.hasPreferredPort).toBe(false);
+    });
+
+    it("loginInteractive wraps MSAL failures in AuthError interactive-failed with cause", async () => {
+      const boom = new Error("AADSTS50011 redirect mismatch");
+      const { client } = makeInteractiveClient({ interactiveError: boom });
+      const err = await client.loginInteractive(() => {}).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(AuthError);
+      expect((err as AuthError).kind).toBe("interactive-failed");
+      expect((err as AuthError).cause).toBe(boom);
+    });
   });
 });

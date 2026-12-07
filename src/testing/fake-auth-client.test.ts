@@ -196,4 +196,32 @@ describe("FakeAuthClient", () => {
       { method: "loginWithDeviceCode" },
     ]);
   });
+  it("loginInteractive records scopes and port and returns the scripted account", async () => {
+    const prompts: string[] = [];
+    const client = new FakeAuthClient({ accounts: [], interactiveResult: bob });
+    const account = await client.loginInteractive((msg) => prompts.push(msg), {
+      scopes: ["scope-a"],
+      port: 8400,
+    });
+    expect(account).toBe(bob);
+    expect(prompts).toHaveLength(1);
+    expect(client.calls).toEqual([
+      { method: "loginInteractive", scopes: ["scope-a"], port: 8400 },
+    ]);
+    await client.loginInteractive(() => {});
+    expect(client.calls[1]).toEqual({ method: "loginInteractive" });
+  });
+
+  it("loginInteractive throws interactive-failed when no result is scripted", async () => {
+    const client = new FakeAuthClient({ accounts: [] });
+    await expect(client.loginInteractive(() => {})).rejects.toMatchObject({
+      kind: "interactive-failed",
+    });
+  });
+
+  it("loginInteractive rethrows a scripted error", async () => {
+    const scripted = new AuthError("interactive-failed", "redirect mismatch");
+    const client = new FakeAuthClient({ accounts: [], interactiveResult: scripted });
+    await expect(client.loginInteractive(() => {})).rejects.toBe(scripted);
+  });
 });

@@ -95,6 +95,25 @@ Implications — every route is reachable by anyone who knows the hostname:
 - **Restart**: `sudo launchctl kickstart -k system/com.waldo.wtf.server`.
 - **Stop**: `sudo launchctl bootout system/com.waldo.wtf.server`.
 
+## Signing in an account on the mini
+
+The mini is headless, so the browser sign-in runs over an SSH port-forward
+(details: [setup.md §5](setup.md)). The LaunchDaemon keeps running; the
+sync loop picks up the refreshed token cache on its next tick.
+
+```sh
+# on your laptop
+ssh -L 8400:127.0.0.1:8400 waldomacmini1
+# on the mini, in the repo directory, as the user that owns the auth dir
+WALDO_LOGIN_PORT=8400 WALDO_WATCHDOG_DISABLED=1 npx tsx src/cli.ts --add-account
+# open the printed URL in the browser on your laptop
+```
+
+Same recipe for `--calendar-enable <user>`, `--transcripts-enable <user>`
+and `--add-account --tenant <id>`. An account that has calendar or
+transcript scopes needs its `--transcripts-enable` / `--calendar-enable`
+run too, so the new session carries those scopes.
+
 ## Operational notes
 
 - **better-sqlite3 is ABI-locked to Node 22 (modules 127).** Pin `node@22`; after any

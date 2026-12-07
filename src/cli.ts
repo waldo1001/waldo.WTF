@@ -1,6 +1,7 @@
 import * as path from "node:path";
 import { config as loadDotenv } from "dotenv";
 import { loadConfig, type Config } from "./config.js";
+import { openInSystemBrowser } from "./auth/browser-opener.js";
 import {
   CALENDAR_SCOPES,
   isConsentRequiredError,
@@ -869,6 +870,36 @@ function reportTeamsResult(result: TeamsCliResult, print: PrintFn): void {
   }
 }
 
+/* v8 ignore start -- only feeds the real MSAL adapters, which are smoke-tested @preserve */
+function loginBrowserOption(
+  config: Config,
+): { readonly openBrowser?: typeof openInSystemBrowser } {
+  return config.openBrowserOnLogin ? { openBrowser: openInSystemBrowser } : {};
+}
+/* v8 ignore stop -- @preserve */
+
+// Every CLI sign-in goes through here, so the flow (browser sign-in by
+// default, device code only when WALDO_LOGIN_FLOW asks for it) is chosen in
+// one place.
+async function login(
+  auth: AuthClient,
+  config: Config,
+  print: PrintFn,
+  scopes?: readonly string[],
+): Promise<Account> {
+  const onPrompt = (message: string): void => print(message);
+  if (config.loginFlow === "device-code") {
+    return auth.loginWithDeviceCode(
+      onPrompt,
+      scopes !== undefined ? { scopes } : undefined,
+    );
+  }
+  return auth.loginInteractive(onPrompt, {
+    ...(scopes !== undefined && { scopes }),
+    ...(config.loginPort !== undefined && { port: config.loginPort }),
+  });
+}
+
 function resolveEnv(opts: AddAccountOptions): Env {
   /* v8 ignore next -- dotenv side-effect, loaded only in production @preserve */
   if (opts.loadDotenv !== false && !opts.env) loadDotenv();
@@ -1035,6 +1066,7 @@ async function buildDefaultVivaAuth(config: Config): Promise<AuthClient> {
   return new MsalAuthClient({
     clientId: YAMMER_PUBLIC_CLIENT_ID,
     cacheStore,
+    ...loginBrowserOption(config),
   });
 }
 
@@ -1110,10 +1142,8 @@ async function discoverForAccount(
     });
   } catch (err) {
     if (!(err instanceof AuthError) || err.kind !== "silent-failed") throw err;
-    print(
-      "Yammer scope not yet consented — starting device-code login for Yammer...",
-    );
-    await auth.loginWithDeviceCode(print, { scopes: [YAMMER_SCOPE] });
+    print("Yammer scope not yet consented, starting sign-in for Yammer...");
+    await login(auth, config, print, [YAMMER_SCOPE]);
     homeToken = await auth.getTokenSilent(account, {
       scopes: [YAMMER_SCOPE],
       authority: homeAuthority,
@@ -1568,6 +1598,7 @@ function buildRealAuth(env: Env): AuthClient {
   return new MsalAuthClient({
     clientId: config.msClientId,
     cacheStore,
+    ...loginBrowserOption(config),
   });
 }
 
@@ -1585,6 +1616,7 @@ function buildRealVivaAuth(env: Env, tenantId: string): AuthClient {
     clientId: YAMMER_PUBLIC_CLIENT_ID,
     authority: vivaAuthorityFor(tenantId),
     cacheStore,
+    ...loginBrowserOption(config),
   });
 }
 /* v8 ignore stop -- @preserve */
@@ -1602,9 +1634,7 @@ export async function addAccount(
     opts.auth ??
     (tenantId !== undefined ? buildRealVivaAuth(env, tenantId) : buildRealAuth(env));
   if (tenantId !== undefined) {
-    const account = await auth.loginWithDeviceCode((msg) => print(msg), {
-      scopes: [YAMMER_SCOPE],
-    });
+    const account = await login(auth, config, print, [YAMMER_SCOPE]);
     const store =
       opts.externalTenantsStore ?? buildDefaultExternalTenantsStore(config);
     await store.add({
@@ -1614,7 +1644,7 @@ export async function addAccount(
     });
     return account;
   }
-  return auth.loginWithDeviceCode((msg) => print(msg));
+  return login(auth, config, print);
 }
 
 export interface CalendarEnableOptions extends AddAccountOptions {
@@ -1654,9 +1684,7 @@ export async function calendarEnable(
 
   let account: Account;
   try {
-    account = await auth.loginWithDeviceCode((msg) => print(msg), {
-      scopes: [...SCOPES, ...CALENDAR_SCOPES],
-    });
+    account = await login(auth, config, print, [...SCOPES, ...CALENDAR_SCOPES]);
   } catch (err) {
     if (isConsentRequiredError(err)) {
       throw new CliUsageError(
@@ -1749,9 +1777,11 @@ export async function transcriptsEnable(
 
     let account: Account;
     try {
-      account = await auth.loginWithDeviceCode((msg) => print(msg), {
-        scopes: [...SCOPES, ...CALENDAR_SCOPES, ...TRANSCRIPT_SCOPES],
-      });
+      account = await login(auth, config, print, [
+        ...SCOPES,
+        ...CALENDAR_SCOPES,
+        ...TRANSCRIPT_SCOPES,
+      ]);
     } catch (err) {
       if (isConsentRequiredError(err)) {
         throw new CliUsageError(

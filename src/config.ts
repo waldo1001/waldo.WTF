@@ -8,6 +8,13 @@ export const DEFAULT_WHATSAPP_ARCHIVE_PATH = `${process.env.HOME ?? "."}/WhatsAp
 export const DEFAULT_WHATSAPP_ACCOUNT = "whatsapp-local";
 export const DEFAULT_WATCHDOG_SINGLE_BLOCK_MS = 30_000;
 
+export const LOGIN_FLOWS = ["interactive", "device-code"] as const;
+// "interactive": browser sign-in (authorization code + PKCE). "device-code":
+// the legacy flow, kept as an explicit fallback because tenants increasingly
+// block it through Conditional Access.
+export type LoginFlow = (typeof LOGIN_FLOWS)[number];
+export const DEFAULT_LOGIN_FLOW: LoginFlow = "interactive";
+
 export type Config = Readonly<{
   msClientId: string;
   bearerToken: string;
@@ -26,6 +33,13 @@ export type Config = Readonly<{
   whatsappWatch: boolean;
   watchdogDisabled: boolean;
   watchdogSingleBlockMs: number;
+  loginFlow: LoginFlow;
+  // Pins the localhost port of the interactive-login redirect listener so it
+  // can be reached through an SSH port-forward. Unset: a free port is picked.
+  loginPort?: number;
+  // False inside an SSH session: a browser started on the remote host is not
+  // the one the operator is looking at, so the sign-in URL is only printed.
+  openBrowserOnLogin: boolean;
 }>;
 
 export class ConfigError extends Error {
@@ -71,6 +85,28 @@ const parseInternalPort = (raw: string, publicPort: number): number => {
   return n;
 };
 
+const parseLoginFlow = (raw: string): LoginFlow => {
+  const flow = LOGIN_FLOWS.find((candidate) => candidate === raw);
+  if (flow === undefined) {
+    throw new ConfigError(
+      ["WALDO_LOGIN_FLOW"],
+      `WALDO_LOGIN_FLOW must be "interactive" or "device-code", got "${raw}"`,
+    );
+  }
+  return flow;
+};
+
+const parseLoginPort = (raw: string): number => {
+  const n = parsePositiveInt(raw, "WALDO_LOGIN_PORT");
+  if (n > MAX_PORT) {
+    throw new ConfigError(
+      ["WALDO_LOGIN_PORT"],
+      `WALDO_LOGIN_PORT must be <= ${MAX_PORT}, got "${raw}"`,
+    );
+  }
+  return n;
+};
+
 export function loadConfig(env: Env): Config {
   const required = ["MS_CLIENT_ID", "BEARER_TOKEN"] as const;
   const missing = required.filter((k) => !present(env[k]));
@@ -97,6 +133,10 @@ export function loadConfig(env: Env): Config {
       )
     : DEFAULT_WATCHDOG_SINGLE_BLOCK_MS;
 
+  const loginPort = present(env.WALDO_LOGIN_PORT)
+    ? parseLoginPort(env.WALDO_LOGIN_PORT)
+    : undefined;
+
   return {
     msClientId: env.MS_CLIENT_ID as string,
     bearerToken: env.BEARER_TOKEN as string,
@@ -117,6 +157,11 @@ export function loadConfig(env: Env): Config {
     whatsappWatch: env.WALDO_WHATSAPP_WATCH === "true",
     watchdogDisabled: env.WALDO_WATCHDOG_DISABLED === "1",
     watchdogSingleBlockMs,
+    loginFlow: present(env.WALDO_LOGIN_FLOW)
+      ? parseLoginFlow(env.WALDO_LOGIN_FLOW)
+      : DEFAULT_LOGIN_FLOW,
+    ...(loginPort !== undefined ? { loginPort } : {}),
+    openBrowserOnLogin: !present(env.SSH_CONNECTION),
     ...(backfillDays !== undefined ? { backfillDays } : {}),
     ...(internalPort !== undefined ? { internalPort } : {}),
   };

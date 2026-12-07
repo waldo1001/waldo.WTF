@@ -509,7 +509,8 @@ Claude searches `source='whatsapp'`, returns parsed chat lines.
 npm run login -- --account new
 ```
 
-Follow the device-code prompt. MSAL persists the refresh token to the
+Sign in in the browser that opens (or open the printed URL; over SSH see
+[setup.md §5](setup.md)). MSAL persists the refresh token to the
 on-disk cache and the sync loop picks up the new account on its next
 tick (within 5 minutes). No restart needed.
 
@@ -521,11 +522,11 @@ Graph and Yammer scopes in a single token request, causing
 file (`sudo rm /volume1/docker/waldo-wtf/auth/token-cache.json` on
 the NAS) then re-run `--add-account <username>` once per account.
 
-**First `--viva-discover` on any account will show a second device-code
-prompt.** `--add-account` consents the Graph scopes (`Mail.Read`,
+**First `--viva-discover` on any account will ask you to sign in a second
+time.** `--add-account` consents the Graph scopes (`Mail.Read`,
 `Chat.Read`). The Yammer scope (`api.yammer.com/user_impersonation`) is
 a different resource and is consented automatically the first time you
-run `--viva-discover` — follow the second device-code URL, sign in with
+run `--viva-discover`: follow the second sign-in URL, sign in with
 the same account, and the token is cached for all subsequent calls.
 
 Viva Engage subscriptions are explicit per `(account, community)` —
@@ -538,7 +539,7 @@ npm run dev -- --account your@email.com --viva-list
 
 # Discover: enumerate every Yammer network + community the account can see,
 # including external/guest networks (which the Graph API cannot return).
-# On first run triggers a Yammer consent device-code prompt.
+# On first run triggers a Yammer consent sign-in.
 npm run dev -- --account your@email.com --viva-discover
 
 # Subscribe: pick a community_id from --viva-discover. The CLI re-queries
@@ -636,7 +637,7 @@ npm run dev -- --account your@email.com --teams-list
 
 # Discover: enumerate every team + channel the account can read,
 # fanned out across every cached MSAL tenant for that username.
-# On first use, prompts a device-code flow if the new scopes
+# On first use, prompts a sign-in if the new scopes
 # (Team.ReadBasic.All, Channel.ReadBasic.All, ChannelMessage.Read.All)
 # need consent. Tenants that require admin consent for
 # ChannelMessage.Read.All print one "skipped tenant <id>: admin-consent
@@ -693,7 +694,7 @@ account** — enable it only for the accounts whose agenda you actually
 want in the lake.
 
 ```sh
-# Enable calendar for one account. Prompts a device-code login
+# Enable calendar for one account. Prompts a browser sign-in
 # requesting the Calendars.Read scope alongside the base scopes —
 # this is the ONLY account that gets prompted; every other account is
 # untouched. If the tenant requires admin consent for Calendars.Read,
@@ -739,7 +740,7 @@ already be calendar-enabled (§5d) — it errors with a pointer to
 
 ```sh
 # Enable transcripts for one account. Requires --calendar-enable to
-# have been run for that account first. Prompts a device-code login
+# have been run for that account first. Prompts a browser sign-in
 # requesting OnlineMeetings.Read + OnlineMeetingTranscript.Read.All
 # alongside the account's
 # existing scopes (Entra treats this as one combined consent grant —

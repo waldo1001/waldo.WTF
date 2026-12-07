@@ -58,6 +58,9 @@ const ENV = {
   BEARER_TOKEN: "bearer-abc",
 } as const;
 
+// Device code is the opt-in fallback; the tests that exercise it say so.
+const DEVICE_CODE_ENV = { ...ENV, WALDO_LOGIN_FLOW: "device-code" } as const;
+
 describe("runCli", () => {
   it("dispatches --add-account and returns the logged-in account", async () => {
     const auth = new FakeAuthClient({
@@ -67,7 +70,7 @@ describe("runCli", () => {
     });
     const prints: string[] = [];
     const result = await runCli(["--add-account"], {
-      env: ENV,
+      env: DEVICE_CODE_ENV,
       loadDotenv: false,
       auth,
       print: (m) => prints.push(m),
@@ -85,7 +88,7 @@ describe("runCli", () => {
     });
     const prints: string[] = [];
     await runCli(["--add-account"], {
-      env: ENV,
+      env: DEVICE_CODE_ENV,
       loadDotenv: false,
       auth,
       print: (m) => prints.push(m),
@@ -113,7 +116,7 @@ describe("runCli", () => {
     });
     await runCli(
       ["--add-account", "--tenant", VALID_TENANT],
-      { env: ENV, loadDotenv: false, auth, print: () => {} },
+      { env: DEVICE_CODE_ENV, loadDotenv: false, auth, print: () => {} },
     );
     const loginCall = auth.calls.find(
       (c) => c.method === "loginWithDeviceCode",
@@ -147,7 +150,7 @@ describe("runCli", () => {
     await runCli(
       ["--add-account", "--tenant", VALID_TENANT],
       {
-        env: ENV,
+        env: DEVICE_CODE_ENV,
         loadDotenv: false,
         auth,
         externalTenantsStore,
@@ -170,7 +173,7 @@ describe("runCli", () => {
       deviceCodeResult: ACCT,
     });
     await runCli(["--add-account"], {
-      env: ENV,
+      env: DEVICE_CODE_ENV,
       loadDotenv: false,
       auth,
       print: () => {},
@@ -195,7 +198,7 @@ describe("runCli", () => {
     });
     await expect(
       runCli(["--add-account", "--tenant", "not-a-guid"], {
-        env: ENV,
+        env: DEVICE_CODE_ENV,
         loadDotenv: false,
         auth,
         print: () => {},
@@ -227,7 +230,7 @@ describe("runCli", () => {
     });
     const calendarAccountStore = new InMemoryCalendarAccountStore();
     const result = await runCli(["--calendar-enable", ACCT.username], {
-      env: ENV,
+      env: DEVICE_CODE_ENV,
       loadDotenv: false,
       auth,
       calendarAccountStore,
@@ -252,7 +255,7 @@ describe("runCli", () => {
     const calendarAccountStore = new InMemoryCalendarAccountStore();
     await expect(
       runCli(["--calendar-enable", "someone-else@example.invalid"], {
-        env: ENV,
+        env: DEVICE_CODE_ENV,
         loadDotenv: false,
         auth,
         calendarAccountStore,
@@ -273,7 +276,7 @@ describe("runCli", () => {
     const calendarAccountStore = new InMemoryCalendarAccountStore();
     await expect(
       runCli(["--calendar-enable", ACCT.username], {
-        env: ENV,
+        env: DEVICE_CODE_ENV,
         loadDotenv: false,
         auth,
         calendarAccountStore,
@@ -319,7 +322,7 @@ describe("runCli", () => {
     const calendarAccountStore = new InMemoryCalendarAccountStore();
     await expect(
       runCli(["--transcripts-enable", ACCT.username], {
-        env: ENV,
+        env: DEVICE_CODE_ENV,
         loadDotenv: false,
         auth,
         calendarAccountStore,
@@ -340,7 +343,7 @@ describe("runCli", () => {
     const calendarAccountStore = new InMemoryCalendarAccountStore();
     await calendarAccountStore.enable({ account: ACCT.username });
     const result = await runCli(["--transcripts-enable", ACCT.username], {
-      env: ENV,
+      env: DEVICE_CODE_ENV,
       loadDotenv: false,
       auth,
       calendarAccountStore,
@@ -374,7 +377,7 @@ describe("runCli", () => {
     await calendarAccountStore.enable({ account: "someone-else@example.invalid" });
     await expect(
       runCli(["--transcripts-enable", "someone-else@example.invalid"], {
-        env: ENV,
+        env: DEVICE_CODE_ENV,
         loadDotenv: false,
         auth,
         calendarAccountStore,
@@ -400,7 +403,7 @@ describe("runCli", () => {
     await calendarAccountStore.enable({ account: ACCT.username });
     await expect(
       runCli(["--transcripts-enable", ACCT.username], {
-        env: ENV,
+        env: DEVICE_CODE_ENV,
         loadDotenv: false,
         auth,
         calendarAccountStore,
@@ -422,7 +425,7 @@ describe("runCli", () => {
     await calendarAccountStore.enable({ account: ACCT.username });
     await expect(
       runCli(["--transcripts-enable", ACCT.username], {
-        env: ENV,
+        env: DEVICE_CODE_ENV,
         loadDotenv: false,
         auth,
         calendarAccountStore,
@@ -2011,7 +2014,7 @@ describe("addAccount", () => {
       deviceCodeMessage: "hello",
     });
     const account = await addAccount({
-      env: ENV,
+      env: DEVICE_CODE_ENV,
       loadDotenv: false,
       auth,
       print: () => {},
@@ -2031,7 +2034,7 @@ describe("addAccount", () => {
       deviceCodeResult: new AuthError("device-code-failed", "user canceled"),
     });
     await expect(
-      addAccount({ env: ENV, loadDotenv: false, auth, print: () => {} }),
+      addAccount({ env: DEVICE_CODE_ENV, loadDotenv: false, auth, print: () => {} }),
     ).rejects.toBeInstanceOf(AuthError);
   });
 
@@ -2043,7 +2046,7 @@ describe("addAccount", () => {
     });
     const prints: string[] = [];
     await addAccount({
-      env: ENV,
+      env: DEVICE_CODE_ENV,
       loadDotenv: false,
       auth,
       print: (m) => prints.push(m),
@@ -2311,60 +2314,68 @@ describe("realViva (default Viva impl wired in cli.ts)", () => {
     }
   });
 
-  it("realViva --viva-discover triggers loginWithDeviceCode for Yammer scope when silent token fails", async () => {
-    const dir = mkdtempSync(path.join(tmpdir(), "waldo-cli-viva-fallback-"));
-    try {
-      const dbPath = path.join(dir, "lake.db");
-      const db = new Database(dbPath);
-      applyMigrations(db);
-      db.close();
+  for (const flow of ["interactive", "device-code"] as const) {
+    it(`realViva --viva-discover consent fallback uses ${flow} login for the Yammer scope`, async () => {
+      const dir = mkdtempSync(path.join(tmpdir(), "waldo-cli-viva-fallback-"));
+      try {
+        const dbPath = path.join(dir, "lake.db");
+        const db = new Database(dbPath);
+        applyMigrations(db);
+        db.close();
 
-      const tokenResult = {
-        token: "tok-ym",
-        expiresOn: new Date("2099-01-01T00:00:00Z"),
-        account: VIVA_ACCOUNT,
-      };
-      let yammerConsented = false;
-      const deviceCodePrompts: string[] = [];
-      const deviceCodeScopes: Array<readonly string[] | undefined> = [];
-      const auth: import("./auth/auth-client.js").AuthClient = {
-        listAccounts: async () => [VIVA_ACCOUNT],
-        getTokenSilent: async (_account, opts) => {
-          if (!yammerConsented) throw new AuthError("silent-failed", "not yet");
-          return tokenResult;
-        },
-        loginWithDeviceCode: async (onPrompt, opts) => {
-          deviceCodeScopes.push(opts?.scopes);
-          yammerConsented = true;
-          onPrompt("visit https://example.invalid/devicelogin");
-          deviceCodePrompts.push("visited");
-          return VIVA_ACCOUNT;
-        },
-      };
-      const viva = new FakeVivaClient({
-        steps: [
-          { kind: "listNetworksOk", response: [] },
-          { kind: "listCommunitiesOk", response: [] },
-        ],
-      });
+        const tokenResult = {
+          token: "tok-ym",
+          expiresOn: new Date("2099-01-01T00:00:00Z"),
+          account: VIVA_ACCOUNT,
+        };
+        let yammerConsented = false;
+        const logins: Array<{
+          flow: string;
+          scopes: readonly string[] | undefined;
+        }> = [];
+        const auth: import("./auth/auth-client.js").AuthClient = {
+          listAccounts: async () => [VIVA_ACCOUNT],
+          getTokenSilent: async () => {
+            if (!yammerConsented) throw new AuthError("silent-failed", "not yet");
+            return tokenResult;
+          },
+          loginWithDeviceCode: async (onPrompt, opts) => {
+            logins.push({ flow: "device-code", scopes: opts?.scopes });
+            yammerConsented = true;
+            onPrompt("visit https://example.invalid/devicelogin");
+            return VIVA_ACCOUNT;
+          },
+          loginInteractive: async (onPrompt, opts) => {
+            logins.push({ flow: "interactive", scopes: opts?.scopes });
+            yammerConsented = true;
+            onPrompt("open https://example.invalid/authorize");
+            return VIVA_ACCOUNT;
+          },
+        };
+        const viva = new FakeVivaClient({
+          steps: [
+            { kind: "listNetworksOk", response: [] },
+            { kind: "listCommunitiesOk", response: [] },
+          ],
+        });
 
-      const prints: string[] = [];
-      const result = await realViva(
-        makeConfig(dbPath),
-        { action: "discover", account: "a@example.test" },
-        { auth, viva, print: (m) => prints.push(m) },
-      );
+        const prints: string[] = [];
+        const result = await realViva(
+          { ...makeConfig(dbPath), loginFlow: flow },
+          { action: "discover", account: "a@example.test" },
+          { auth, viva, print: (m) => prints.push(m) },
+        );
 
-      expect(result.action).toBe("discover");
-      expect(deviceCodeScopes).toHaveLength(1);
-      expect(deviceCodeScopes[0]).toEqual([YAMMER_SCOPE]);
-      expect(prints.some((p) => /yammer/i.test(p))).toBe(true);
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
+        expect(result.action).toBe("discover");
+        expect(logins).toEqual([{ flow, scopes: [YAMMER_SCOPE] }]);
+        expect(prints.some((p) => /yammer/i.test(p))).toBe(true);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  }
 
-  it("realViva --viva-discover propagates error when Yammer token still fails after device-code consent", async () => {
+  it("realViva --viva-discover propagates error when Yammer token still fails after the consent login", async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "waldo-cli-viva-fallback-err-"));
     try {
       const dbPath = path.join(dir, "lake.db");
@@ -2379,6 +2390,7 @@ describe("realViva (default Viva impl wired in cli.ts)", () => {
           throw persistentError;
         },
         loginWithDeviceCode: async () => VIVA_ACCOUNT,
+        loginInteractive: async () => VIVA_ACCOUNT,
       };
       const viva = new FakeVivaClient({ steps: [] });
 
@@ -4063,5 +4075,134 @@ describe("runCli OAuth client admin (--list-oauth-clients / --revoke-oauth-clien
     await expect(run(["--revoke-oauth-client"], await seeded())).rejects.toThrow(
       /requires a value/,
     );
+  });
+});
+
+describe("CLI login flow selection", () => {
+  const loginMethods = (auth: FakeAuthClient): string[] =>
+    auth.calls
+      .map((c) => c.method)
+      .filter((m) => m === "loginInteractive" || m === "loginWithDeviceCode");
+
+  it("--add-account uses interactive login by default", async () => {
+    const auth = new FakeAuthClient({ accounts: [], interactiveResult: ACCT });
+    const prints: string[] = [];
+    const result = await runCli(["--add-account"], {
+      env: ENV,
+      loadDotenv: false,
+      auth,
+      print: (m) => prints.push(m),
+    });
+    expect(result).toEqual({ mode: "add-account", account: ACCT });
+    expect(auth.calls).toEqual([{ method: "loginInteractive" }]);
+    expect(prints).toEqual(["FakeAuthClient: open https://example.invalid/authorize"]);
+  });
+
+  it("--add-account uses device code when WALDO_LOGIN_FLOW=device-code", async () => {
+    const auth = new FakeAuthClient({
+      accounts: [],
+      deviceCodeResult: ACCT,
+      interactiveResult: ACCT,
+    });
+    await runCli(["--add-account"], {
+      env: DEVICE_CODE_ENV,
+      loadDotenv: false,
+      auth,
+      print: () => {},
+    });
+    expect(loginMethods(auth)).toEqual(["loginWithDeviceCode"]);
+  });
+
+  it("--add-account --tenant uses interactive login with the Yammer scope", async () => {
+    const auth = new FakeAuthClient({ accounts: [], interactiveResult: ACCT });
+    const externalTenantsStore = new VivaExternalTenantsStore({
+      fs: new InMemoryFileSystem(),
+      path: "/auth/viva-external-tenants.json",
+    });
+    await runCli(["--add-account", "--tenant", VALID_TENANT], {
+      env: ENV,
+      loadDotenv: false,
+      auth,
+      externalTenantsStore,
+      print: () => {},
+    });
+    expect(auth.calls).toEqual([
+      { method: "loginInteractive", scopes: [YAMMER_SCOPE] },
+    ]);
+    expect(await externalTenantsStore.list()).toHaveLength(1);
+  });
+
+  it("--calendar-enable uses interactive login with Graph + calendar scopes", async () => {
+    const auth = new FakeAuthClient({ accounts: [], interactiveResult: ACCT });
+    const calendarAccountStore = new InMemoryCalendarAccountStore();
+    await runCli(["--calendar-enable", ACCT.username], {
+      env: ENV,
+      loadDotenv: false,
+      auth,
+      calendarAccountStore,
+      print: () => {},
+    });
+    expect(auth.calls).toEqual([
+      {
+        method: "loginInteractive",
+        scopes: ["Mail.Read", "Chat.Read", "Calendars.Read"],
+      },
+    ]);
+    expect(await calendarAccountStore.isEnabled(ACCT.username)).toBe(true);
+  });
+
+  it("--transcripts-enable uses interactive login with Graph + calendar + transcript scopes", async () => {
+    const auth = new FakeAuthClient({ accounts: [], interactiveResult: ACCT });
+    const calendarAccountStore = new InMemoryCalendarAccountStore();
+    await calendarAccountStore.enable({ account: ACCT.username });
+    await runCli(["--transcripts-enable", ACCT.username], {
+      env: ENV,
+      loadDotenv: false,
+      auth,
+      calendarAccountStore,
+      print: () => {},
+    });
+    expect(loginMethods(auth)).toEqual(["loginInteractive"]);
+    const call = auth.calls.find((c) => c.method === "loginInteractive");
+    expect(call?.scopes).toEqual(
+      expect.arrayContaining([
+        "Mail.Read",
+        "Chat.Read",
+        "Calendars.Read",
+        "OnlineMeetingTranscript.Read.All",
+      ]),
+    );
+  });
+
+  it("WALDO_LOGIN_PORT is passed to interactive login", async () => {
+    const auth = new FakeAuthClient({ accounts: [], interactiveResult: ACCT });
+    await runCli(["--add-account"], {
+      env: { ...ENV, WALDO_LOGIN_PORT: "8400" },
+      loadDotenv: false,
+      auth,
+      print: () => {},
+    });
+    expect(auth.calls).toEqual([{ method: "loginInteractive", port: 8400 }]);
+  });
+
+  it("calendar consent-required error still maps to the CliUsageError hint under interactive login", async () => {
+    const auth = new FakeAuthClient({
+      accounts: [],
+      interactiveResult: new AuthError(
+        "interactive-failed",
+        "interaction_required: AADSTS65001 admin consent required",
+      ),
+    });
+    const calendarAccountStore = new InMemoryCalendarAccountStore();
+    const err = await runCli(["--calendar-enable", ACCT.username], {
+      env: ENV,
+      loadDotenv: false,
+      auth,
+      calendarAccountStore,
+      print: () => {},
+    }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(CliUsageError);
+    expect((err as Error).message).toMatch(/Calendars\.Read/);
+    expect(await calendarAccountStore.isEnabled(ACCT.username)).toBe(false);
   });
 });

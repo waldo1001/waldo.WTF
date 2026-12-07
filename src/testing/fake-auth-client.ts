@@ -1,4 +1,8 @@
-import type { AuthClient, GetTokenOptions } from "../auth/auth-client.js";
+import type {
+  AuthClient,
+  GetTokenOptions,
+  LoginInteractiveOptions,
+} from "../auth/auth-client.js";
 import { AuthError, type AccessToken, type Account } from "../auth/types.js";
 
 export type FakeAuthClientCall =
@@ -10,7 +14,8 @@ export type FakeAuthClientCall =
       authority?: string;
       forceRefresh?: boolean;
     }
-  | { method: "loginWithDeviceCode"; scopes?: readonly string[] };
+  | { method: "loginWithDeviceCode"; scopes?: readonly string[] }
+  | { method: "loginInteractive"; scopes?: readonly string[]; port?: number };
 
 export interface FakeAuthClientOptions {
   accounts: readonly Account[];
@@ -21,6 +26,7 @@ export interface FakeAuthClientOptions {
   tokens?: ReadonlyMap<string, AccessToken | Error>;
   deviceCodeResult?: Account | Error;
   deviceCodeMessage?: string;
+  interactiveResult?: Account | Error;
 }
 
 export class FakeAuthClient implements AuthClient {
@@ -91,6 +97,27 @@ export class FakeAuthClient implements AuthClient {
       throw new AuthError(
         "device-code-failed",
         "FakeAuthClient: no scripted device-code result",
+      );
+    }
+    if (result instanceof Error) throw result;
+    return result;
+  }
+
+  async loginInteractive(
+    onPrompt: (message: string) => void,
+    options?: LoginInteractiveOptions,
+  ): Promise<Account> {
+    this.calls.push({
+      method: "loginInteractive",
+      ...(options?.scopes !== undefined && { scopes: options.scopes }),
+      ...(options?.port !== undefined && { port: options.port }),
+    });
+    onPrompt("FakeAuthClient: open https://example.invalid/authorize");
+    const result = this.opts.interactiveResult;
+    if (result === undefined) {
+      throw new AuthError(
+        "interactive-failed",
+        "FakeAuthClient: no scripted interactive result",
       );
     }
     if (result instanceof Error) throw result;

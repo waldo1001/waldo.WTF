@@ -30,16 +30,21 @@ xcode-select -p   # should print a path, not "not found"
 
 ## 2. Entra app registration
 
-One-time, per developer. Required for MSAL device code flow.
+One-time, per developer. Required for the MSAL sign-in.
 
 1. Portal → **Microsoft Entra ID** → **App registrations** → **New
    registration**.
 2. Name: `waldo-wtf-spike` (or `waldo-wtf-dev`).
 3. Supported account types: **Accounts in any organizational directory
    and personal Microsoft accounts** (multitenant).
-4. Redirect URI: **leave blank** — device code flow doesn't use one.
+4. Redirect URI: platform **Mobile and desktop applications**, URI
+   `http://localhost`. The browser sign-in redirects there; Entra ignores
+   the port for localhost, so any port matches. On an existing
+   registration: **Authentication** → **Add a platform** → **Mobile and
+   desktop applications** → custom redirect URI `http://localhost`.
 5. After creation → **Authentication** → enable **Allow public client
-   flows** = Yes.
+   flows** = Yes (only needed for the device-code fallback,
+   `WALDO_LOGIN_FLOW=device-code`).
 6. **API permissions** → **Add a permission** → **Microsoft Graph** →
    **Delegated permissions**:
    - `User.Read` (added automatically)
@@ -71,7 +76,7 @@ One-time, per developer. Required for MSAL device code flow.
      `OnlineMeetingTranscript.Read.All`. Both are requested together by
      `--transcripts-enable <account>` — no second app registration and
      no app-only/client-secret auth needed; they're two more delegated
-     scopes on the same device-code flow as calendar.
+     scopes on the same sign-in as calendar.
      `OnlineMeetings.Read` is needed because Graph's calendar payload
      never returns the onlineMeeting id the transcript endpoints
      require; it has to be looked up from the meeting's join URL. It
@@ -93,7 +98,7 @@ One-time, per developer. Required for MSAL device code flow.
        even though calendar sync backfills a year of event history.
 
    `--add-account` requests only the two base Graph scopes (`Mail.Read`,
-   `Chat.Read`) in one device-code prompt. The Teams channel scopes,
+   `Chat.Read`) in one sign-in. The Teams channel scopes,
    the Yammer scope, `Calendars.Read`, and the two transcript scopes
    (`OnlineMeetings.Read` + `OnlineMeetingTranscript.Read.All`) are all requested separately on
    first use (`--teams-discover` / `--viva-discover` /
@@ -144,6 +149,14 @@ BEARER_TOKEN=generate-a-long-random-hex-string
 #   Default: https://claude.ai/api/mcp/auth_callback,https://claude.com/api/mcp/auth_callback
 #   http://localhost / 127.0.0.1 / [::1] (any port) are always allowed for native clients.
 
+# Optional: how the CLI signs in. "interactive" (default) = browser sign-in
+# on a http://localhost redirect. "device-code" = the legacy flow, only for
+# tenants that still allow it.
+# WALDO_LOGIN_FLOW=interactive
+# Optional: pin the port of the sign-in redirect listener, so it can be
+# reached through an SSH port-forward (see §5). Default: a free port.
+# WALDO_LOGIN_PORT=8400
+
 # Optional — kill switch for the in-process watchdogs (event-loop lag +
 # self-loopback healthcheck). On wedge, the process logs and exits so
 # Docker's restart policy + autoheal sidecar can recover. Set to "1" to
@@ -175,23 +188,42 @@ npm test      # expect "no test files found" on a fresh clone — that's OK
 Copy the TDD toolchain from [../testing/](../testing/) as described in
 [../testing/README.md](../testing/README.md).
 
-## 5. First login (device code flow)
+## 5. First login (browser sign-in)
 
-Run the login helper (spike: `node spike.js`; project: `npm run
-login -- --account new`). You'll see:
+Run the login helper (`npx tsx src/cli.ts --add-account`). The CLI prints a
+sign-in URL and, when it runs on your own machine, opens it in the default
+browser:
 
 ```
-To sign in, use a web browser to open the page
-https://microsoft.com/devicelogin and enter the code ABC123DEF.
+Open this URL in a browser to sign in:
+https://login.microsoftonline.com/common/oauth2/v2.0/authorize?...
 ```
 
-Open the URL on any device, enter the code, sign in with the Microsoft
-account you want to sync. The refresh token lands in the token cache on
-disk. The process exits successfully. Re-running should **not** prompt
-for a code again — silent refresh works.
+Pick the Microsoft account you want to sync in the account picker and sign
+in. The browser is redirected to a `http://localhost:<port>` listener that
+the CLI holds open for the duration of the login; the refresh token lands
+in the token cache on disk and the process exits. Re-running should
+**not** be needed: silent refresh works.
 
-Repeat for every account you want to sync (Weekend 1 step, one-time per
-account).
+Repeat for every account you want to sync (one-time per account).
+
+**Headless host or SSH session.** Inside an SSH session no browser is
+opened; only the URL is printed. Pin the listener port and forward it, so
+the browser on your own machine can reach the listener on the host:
+
+```sh
+# on your machine
+ssh -L 8400:127.0.0.1:8400 <host>
+# in that SSH session, on the host
+WALDO_LOGIN_PORT=8400 WALDO_WATCHDOG_DISABLED=1 npx tsx src/cli.ts --add-account
+# then open the printed URL in the browser on your machine
+```
+
+**Device-code fallback.** `WALDO_LOGIN_FLOW=device-code` restores the old
+prompt (`https://microsoft.com/devicelogin` + code). Only use it for
+tenants that still allow device code: a Conditional Access policy that
+blocks the flow also blocks every later token refresh of a session that
+started with it (`AADSTS530036`), which stops the sync for that account.
 
 ## 6. Data directory
 
@@ -264,8 +296,18 @@ either remove the `autoheal=true` label from the `waldo` service or
 
 - **`better-sqlite3` native build fails**: install Xcode CLT, delete
   `node_modules`, `npm install` again.
-- **Device code flow 400 error**: "Allow public client flows" probably
-  not enabled — see §2 step 5.
+- **Device code flow 400 error** (only with `WALDO_LOGIN_FLOW=device-code`):
+  "Allow public client flows" probably not enabled, see §2 step 5.
+- **`AADSTS50011` redirect URI mismatch on sign-in**: the app registration
+  has no `http://localhost` redirect under "Mobile and desktop
+  applications", see §2 step 4.
+- **Sign-in over SSH ends on "site can't be reached"**: the port in the
+  printed URL's `redirect_uri` is not the one you forwarded. When
+  `WALDO_LOGIN_PORT` is already in use on the host, MSAL silently falls
+  back to a free port; pick another port and forward that one.
+- **`AADSTS530036` in `sync_log`**: the account was signed in with device
+  code and the tenant now blocks that flow. Sign in again with the default
+  browser flow (§5).
 - **`AADSTS65001` consent required**: the account's tenant requires
   admin consent for `Mail.Read`. This is a tenant-policy question, not
   a code fix. Use a different account or ask the tenant admin.

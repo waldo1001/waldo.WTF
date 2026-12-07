@@ -112,7 +112,7 @@ keyword, that's expected.
 | `tools/list` returns fewer than 7 tools | Running a stale build | `git pull && npm run build` / restart `npm run dev` |
 | Claude Desktop: `initialize` never completes, or curl returns `406 Not Acceptable` | Stale `"transport": "http"` config block, or missing `Accept: text/event-stream` | Switch to the `mcp-remote` wrapper shown in §3; for curl, add `-H "Accept: application/json, text/event-stream"` |
 | `get_recent_activity` returns `count: 0` | First delta sync hasn't completed yet | Watch logs for `delta_sync_completed`; retry |
-| `get_sync_status` rows all `stale: true` | Sync loop crashed or account login expired | Check `sync_log` table; re-run device code login |
+| `get_sync_status` rows all `stale: true` | Sync loop crashed or account login expired | Check `sync_log` table; sign in again (`--add-account`) |
 | Empty `search` results but data exists | FTS5 index not populated | Restart; schema migration rebuilds the index on startup |
 
 ## 6. Security notes

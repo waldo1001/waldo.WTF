@@ -38,6 +38,8 @@ describe("loadConfig", () => {
       whatsappWatch: false,
       watchdogDisabled: false,
       watchdogSingleBlockMs: 30_000,
+      loginFlow: "interactive",
+      openBrowserOnLogin: true,
     });
   });
 
@@ -308,5 +310,62 @@ describe("loadConfig", () => {
     const snapshot = JSON.stringify(env);
     loadConfig(env);
     expect(JSON.stringify(env)).toBe(snapshot);
+  });
+  describe("login flow", () => {
+    it("loginFlow defaults to interactive", () => {
+      expect(loadConfig(validEnv()).loginFlow).toBe("interactive");
+      expect(loadConfig({ ...validEnv(), WALDO_LOGIN_FLOW: "" }).loginFlow).toBe(
+        "interactive",
+      );
+    });
+
+    it("WALDO_LOGIN_FLOW=device-code selects device code", () => {
+      expect(
+        loadConfig({ ...validEnv(), WALDO_LOGIN_FLOW: "device-code" }).loginFlow,
+      ).toBe("device-code");
+      expect(
+        loadConfig({ ...validEnv(), WALDO_LOGIN_FLOW: "interactive" }).loginFlow,
+      ).toBe("interactive");
+    });
+
+    it("an unknown WALDO_LOGIN_FLOW value is rejected with a clear error", () => {
+      expect(() =>
+        loadConfig({ ...validEnv(), WALDO_LOGIN_FLOW: "devicecode" }),
+      ).toThrow(
+        'WALDO_LOGIN_FLOW must be "interactive" or "device-code", got "devicecode"',
+      );
+    });
+
+    it("WALDO_LOGIN_PORT is parsed as an integer", () => {
+      expect(loadConfig(validEnv()).loginPort).toBeUndefined();
+      expect(loadConfig({ ...validEnv(), WALDO_LOGIN_PORT: "" }).loginPort).toBeUndefined();
+      expect(loadConfig({ ...validEnv(), WALDO_LOGIN_PORT: "8400" }).loginPort).toBe(8400);
+      expect(loadConfig({ ...validEnv(), WALDO_LOGIN_PORT: "65535" }).loginPort).toBe(65535);
+    });
+
+    it("a non-numeric or out-of-range WALDO_LOGIN_PORT is rejected", () => {
+      for (const bad of ["abc", "0", "-1", "84.5"]) {
+        expect(() => loadConfig({ ...validEnv(), WALDO_LOGIN_PORT: bad })).toThrow(
+          "WALDO_LOGIN_PORT must be a positive integer",
+        );
+      }
+      expect(() => loadConfig({ ...validEnv(), WALDO_LOGIN_PORT: "65536" })).toThrow(
+        'WALDO_LOGIN_PORT must be <= 65535, got "65536"',
+      );
+    });
+
+    it("openBrowserOnLogin is true outside an SSH session", () => {
+      expect(loadConfig(validEnv()).openBrowserOnLogin).toBe(true);
+      expect(
+        loadConfig({ ...validEnv(), SSH_CONNECTION: "" }).openBrowserOnLogin,
+      ).toBe(true);
+    });
+
+    it("openBrowserOnLogin is false inside an SSH session", () => {
+      expect(
+        loadConfig({ ...validEnv(), SSH_CONNECTION: "192.0.2.1 50000 192.0.2.2 22" })
+          .openBrowserOnLogin,
+      ).toBe(false);
+    });
   });
 });

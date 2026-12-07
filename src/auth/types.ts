@@ -14,6 +14,7 @@ export type AuthErrorKind =
   | "silent-failed"
   | "no-accounts"
   | "device-code-failed"
+  | "interactive-failed"
   | "cache-corrupt";
 
 export class AuthError extends Error {

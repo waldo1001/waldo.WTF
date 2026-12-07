@@ -38,8 +38,9 @@ npm install
 npm run login -- --account new
 ```
 
-Follow the device-code prompt. Sign in with the account you want
-synced. Re-run to verify it's silent.
+A browser opens on the Microsoft sign-in page (the URL is also printed).
+Sign in with the account you want synced. On a headless host or over SSH,
+see [setup.md §5](setup.md).
 
 ## 5. Start the sync worker + MCP server
 

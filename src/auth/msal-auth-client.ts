@@ -3,7 +3,12 @@ import {
   type AuthenticationResult,
   type AccountInfo as MsalAccountInfoReal,
 } from "@azure/msal-node";
-import type { AuthClient, GetTokenOptions } from "./auth-client.js";
+import type {
+  AuthClient,
+  GetTokenOptions,
+  LoginInteractiveOptions,
+} from "./auth-client.js";
+import type { BrowserOpener } from "./browser-opener.js";
 import { AuthError, type AccessToken, type Account } from "./types.js";
 import { TokenCacheStore } from "./token-cache-store.js";
 
@@ -45,28 +50,12 @@ export function teamsAuthorityFor(tenantId: string): string {
   return `https://login.microsoftonline.com/${tenantId}/`;
 }
 
-// MSAL surfaces unconsented-tenant rejections as `interaction_required` /
-// `consent_required` / `AADSTS65001` (sometimes wrapped by the cause chain).
-// We walk the cause chain since the AuthClient seam wraps MSAL errors in an
-// AuthError. Used by the channels canary in CLI discover and by the
-// scheduler's per-account skip when a tenant has no admin consent.
-export function isConsentRequiredError(err: unknown): boolean {
-  const seen = new Set<unknown>();
-  let cur: unknown = err;
-  while (cur instanceof Error && !seen.has(cur)) {
-    seen.add(cur);
-    const msg = cur.message.toLowerCase();
-    if (
-      msg.includes("interaction_required") ||
-      msg.includes("consent_required") ||
-      msg.includes("aadsts65001")
-    ) {
-      return true;
-    }
-    cur = (cur as { cause?: unknown }).cause;
-  }
-  return false;
-}
+export { isConsentRequiredError } from "./consent-error.js";
+
+// The browser usually holds several signed-in accounts. Without the picker
+// Entra silently signs in whichever session it prefers, which may not be the
+// account being added.
+const ACCOUNT_PICKER_PROMPT = "select_account";
 
 // Azure CLI's public first-party client ID. It is pre-consented globally by
 // Microsoft, which means device-code login against external tenants where our
@@ -117,6 +106,12 @@ export interface MsalLikePca {
     scopes: readonly string[];
     deviceCodeCallback: (r: MsalDeviceCodeResponse) => void;
   }): Promise<{ account: MsalAccountInfo }>;
+  acquireTokenInteractive(req: {
+    scopes: readonly string[];
+    prompt: string;
+    preferredPort?: number;
+    openBrowser: (url: string) => Promise<void>;
+  }): Promise<{ account: MsalAccountInfo }>;
 }
 
 export interface MsalAuthClientOptions {
@@ -124,6 +119,8 @@ export interface MsalAuthClientOptions {
   readonly authority?: string;
   readonly cacheStore: TokenCacheStore;
   readonly pca?: MsalLikePca;
+  // Unset: interactive login only prints the sign-in URL.
+  readonly openBrowser?: BrowserOpener;
 }
 
 const toAccount = (info: MsalAccountInfo): Account => ({
@@ -135,9 +132,11 @@ const toAccount = (info: MsalAccountInfo): Account => ({
 export class MsalAuthClient implements AuthClient {
   private readonly pca: MsalLikePca;
   readonly authority: string;
+  private readonly openBrowser: BrowserOpener | undefined;
 
   constructor(opts: MsalAuthClientOptions) {
     this.authority = opts.authority ?? DEFAULT_AUTHORITY;
+    this.openBrowser = opts.openBrowser;
     if (opts.pca) {
       this.pca = opts.pca;
       return;
@@ -174,6 +173,20 @@ export class MsalAuthClient implements AuthClient {
         })) as AuthenticationResult | null;
         if (!r || !r.account) {
           throw new AuthError("device-code-failed", "MSAL returned no account");
+        }
+        return { account: r.account as MsalAccountInfo };
+      },
+      acquireTokenInteractive: async (req) => {
+        const r = (await real.acquireTokenInteractive({
+          scopes: [...req.scopes],
+          prompt: req.prompt,
+          openBrowser: req.openBrowser,
+          ...(req.preferredPort !== undefined && {
+            preferredPort: req.preferredPort,
+          }),
+        })) as AuthenticationResult | null;
+        if (!r || !r.account) {
+          throw new AuthError("interactive-failed", "MSAL returned no account");
         }
         return { account: r.account as MsalAccountInfo };
       },
@@ -227,6 +240,35 @@ export class MsalAuthClient implements AuthClient {
       return toAccount(res.account);
     } catch (err) {
       throw new AuthError("device-code-failed", "MSAL device-code login failed", {
+        cause: err,
+      });
+    }
+  }
+
+  async loginInteractive(
+    onPrompt: (message: string) => void,
+    options?: LoginInteractiveOptions,
+  ): Promise<Account> {
+    const openBrowser = this.openBrowser;
+    try {
+      const res = await this.pca.acquireTokenInteractive({
+        scopes: options?.scopes ?? SCOPES,
+        prompt: ACCOUNT_PICKER_PROMPT,
+        ...(options?.port !== undefined && { preferredPort: options.port }),
+        openBrowser: async (url) => {
+          onPrompt(`Open this URL in a browser to sign in:\n${url}`);
+          if (openBrowser === undefined) return;
+          try {
+            await openBrowser(url);
+          } catch {
+            // The URL is already printed, so the user can still open it by
+            // hand (headless host, SSH session, no default browser).
+          }
+        },
+      });
+      return toAccount(res.account);
+    } catch (err) {
+      throw new AuthError("interactive-failed", "MSAL interactive login failed", {
         cause: err,
       });
     }

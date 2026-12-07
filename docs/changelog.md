@@ -11,6 +11,12 @@ skill.
 
 ---
 
+## 2026-12-07
+
+- CLI sign-in now defaults to a browser login (authorization code + PKCE on a `http://localhost` redirect) instead of device code, for `--add-account`, `--add-account --tenant`, `--calendar-enable`, `--transcripts-enable` and the `--viva-discover` Yammer consent. Reason: tenants are starting to block device code through Conditional Access, and that block also stops the background token refreshes of sessions that started with device code. **Action required**: add a `http://localhost` redirect URI to the app registration ([setup.md §2](setup.md)) and sign in again per account ([deploy-macmini.md](deploy-macmini.md#signing-in-an-account-on-the-mini)).
+- New env vars in [config.ts](../src/config.ts): `WALDO_LOGIN_FLOW` (`interactive` default, `device-code` as explicit fallback) and `WALDO_LOGIN_PORT` (pins the redirect listener port for SSH port-forwarding). The sign-in URL is always printed; the browser is only opened automatically outside an SSH session.
+- `AuthClient` gained `loginInteractive` ([auth-client.ts](../src/auth/auth-client.ts), [msal-auth-client.ts](../src/auth/msal-auth-client.ts)) with a forced account picker, an injected browser opener ([browser-opener.ts](../src/auth/browser-opener.ts)) and a new `interactive-failed` error kind. Plan: [plans/done/interactive-login-replace-device-code.md](plans/done/interactive-login-replace-device-code.md).
+
 ## 2026-11-28
 
 - **Accounts** (Jarvis facts item F): `list_accounts` `addedAt` now means first seen and stays stable (it was overwritten with the tick time on every sync tick); existing accounts get the first time the lake stored data for them, because the original dates were not kept. New `lastSyncedAt`. `diagnose_sync_health` gains `account-missing-from-auth` for accounts that left the auth cache. The tick log now reads `N account(s), M profile(s)` when MSAL returns several tenant profiles for one user (both are still synced). Schema v24 -> v25. Plan: [jarvis-F-accounts.md](plans/jarvis-F-accounts.md).
