@@ -104,8 +104,11 @@ sync loop picks up the refreshed token cache on its next tick.
 ```sh
 # on your laptop
 ssh -L 8400:127.0.0.1:8400 waldomacmini1
-# on the mini, in the repo directory, as the user that owns the auth dir
-WALDO_LOGIN_PORT=8400 WALDO_WATCHDOG_DISABLED=1 npx tsx src/cli.ts --add-account
+# on the mini, from the data root (that is where .env lives), as user waldo
+cd /Users/waldo/waldo-wtf
+WALDO_LOGIN_PORT=8400 WALDO_WATCHDOG_DISABLED=1 /opt/homebrew/opt/node@22/bin/node \
+  /Users/waldo/Sourcecode/waldo.wtf/node_modules/.bin/tsx \
+  /Users/waldo/Sourcecode/waldo.wtf/src/cli.ts --add-account
 # open the printed URL in the browser on your laptop
 ```
 
